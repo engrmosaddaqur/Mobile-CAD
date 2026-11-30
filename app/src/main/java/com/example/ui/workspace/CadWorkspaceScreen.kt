@@ -12,12 +12,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,6 +46,8 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
@@ -95,9 +99,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -150,8 +158,11 @@ fun CadWorkspaceScreen(
     var showUnitsDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var showCustomizeDialog by remember { mutableStateOf(false) }
+    var cliFieldFocused by remember { mutableStateOf(false) }
     var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
     var commandText by remember { mutableStateOf("") }
+    val workspaceFocusRequester = remember { FocusRequester() }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.importFromUri(it) }
@@ -163,6 +174,10 @@ fun CadWorkspaceScreen(
             viewModel.exportToUri(uri, fmt)
         }
         pendingExportFormat = null
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { workspaceFocusRequester.requestFocus() }
     }
 
     LaunchedEffect(state.statusBannerMessage) {
@@ -179,6 +194,7 @@ fun CadWorkspaceScreen(
             "DIMSTYLE" -> { showDimSettingsDialog = true; viewModel.consumePendingDialog() }
             "UNITS" -> { showUnitsDialog = true; viewModel.consumePendingDialog() }
             "DSETTINGS" -> { showDraftingSettingsDialog = true; viewModel.consumePendingDialog() }
+            "CUSTOMIZE" -> { showCustomizeDialog = true; viewModel.consumePendingDialog() }
             else -> Unit
         }
     }
@@ -210,12 +226,33 @@ fun CadWorkspaceScreen(
 
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    val anyDialogOpen = showExportDialog || showSaveAsDialog || showDimSettingsDialog ||
+        showDraftingSettingsDialog || showTextStyleDialog || showFullLayerManager ||
+        showUnitsDialog || showRenameDialog || showHistoryDialog || showCustomizeDialog ||
+        state.pendingTextInsertAt != null || state.showCanvasContextMenu || state.errorDialogPair != null
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background
     ) { _ ->
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(workspaceFocusRequester)
+                .focusable()
+                .onPreviewKeyEvent { keyEvent ->
+                    if (anyDialogOpen) return@onPreviewKeyEvent false
+                    val extracted = CadKeyShortcutHandler.extractKeyPress(keyEvent) ?: return@onPreviewKeyEvent false
+                    val (keyName, ctrl, modPair) = extracted
+                    val (shift, alt) = modPair
+                    val isFunctionOrModifier = ctrl || alt || keyName.startsWith("F") || keyName == "ESC"
+                    if (cliFieldFocused && !isFunctionOrModifier) return@onPreviewKeyEvent false
+                    val matched = state.customization.findMatchingShortcut(keyName, ctrl, shift, alt)
+                        ?: return@onPreviewKeyEvent false
+                    viewModel.executeShortcutAction(matched.actionId)
+                }
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -379,9 +416,22 @@ fun CadWorkspaceScreen(
                                 leadingIcon = { Icon(Icons.Default.History, null) },
                                 onClick = { showMoreMenu = false; showHistoryDialog = true }
                             )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Customize Tools, Shortcuts & GPU (CUI)...") },
+                                leadingIcon = { Icon(Icons.Default.Build, null) },
+                                onClick = { showMoreMenu = false; showCustomizeDialog = true }
+                            )
                         }
                     }
                 }
+            }
+            if (state.customization.showQuickAccessBar) {
+                QuickAccessRibbonBar(
+                    state = state,
+                    onRunTrigger = viewModel::executeToolByTrigger,
+                    onOpenCustomize = { showCustomizeDialog = true }
+                )
             }
             } // end if (!state.isFullScreen) top bar
 
@@ -396,14 +446,20 @@ fun CadWorkspaceScreen(
                         state = state,
                         canvasTheme = prefs.canvasTheme,
                         showCrosshairCoords = prefs.showCrosshairCoords,
+                        hardwareConfig = state.customization.hardwareAccel,
+                        touchConfig = state.customization.touchGestures,
                         isFullScreen = true,
                         onToggleFullScreen = { viewModel.setFullScreen(false) },
                         onViewportSizeChanged = viewModel::onViewportSizeChanged,
                         onPinchOrPan = viewModel::onPinchOrPan,
+                        onPanFlingDelta = viewModel::panRawDelta,
                         onMouseWheelZoom = viewModel::onMouseWheelZoom,
                         onPointerHover = viewModel::onPointerHover,
                         onTap = viewModel::onCanvasTap,
-                        onDoubleTap = viewModel::zoomExtents,
+                        onDoubleTap = viewModel::handleDoubleTap,
+                        onLongPress = viewModel::handleLongPress,
+                        onTwoFingerTap = viewModel::handleTwoFingerTap,
+                        onThreeFingerTap = viewModel::handleThreeFingerTap,
                         onSingleDragStart = viewModel::onSingleFingerDragStart,
                         onSingleDrag = viewModel::onSingleFingerDrag,
                         onSingleDragEnd = viewModel::onSingleFingerDragEnd,
@@ -467,14 +523,20 @@ fun CadWorkspaceScreen(
                             state = state,
                             canvasTheme = prefs.canvasTheme,
                             showCrosshairCoords = prefs.showCrosshairCoords,
+                            hardwareConfig = state.customization.hardwareAccel,
+                            touchConfig = state.customization.touchGestures,
                             isFullScreen = false,
                             onToggleFullScreen = viewModel::toggleFullScreen,
                             onViewportSizeChanged = viewModel::onViewportSizeChanged,
                             onPinchOrPan = viewModel::onPinchOrPan,
+                            onPanFlingDelta = viewModel::panRawDelta,
                             onMouseWheelZoom = viewModel::onMouseWheelZoom,
                             onPointerHover = viewModel::onPointerHover,
                             onTap = viewModel::onCanvasTap,
-                            onDoubleTap = viewModel::zoomExtents,
+                            onDoubleTap = viewModel::handleDoubleTap,
+                            onLongPress = viewModel::handleLongPress,
+                            onTwoFingerTap = viewModel::handleTwoFingerTap,
+                            onThreeFingerTap = viewModel::handleThreeFingerTap,
                             onSingleDragStart = viewModel::onSingleFingerDragStart,
                             onSingleDrag = viewModel::onSingleFingerDrag,
                             onSingleDragEnd = viewModel::onSingleFingerDragEnd,
@@ -514,14 +576,20 @@ fun CadWorkspaceScreen(
                         state = state,
                         canvasTheme = prefs.canvasTheme,
                         showCrosshairCoords = prefs.showCrosshairCoords,
+                        hardwareConfig = state.customization.hardwareAccel,
+                        touchConfig = state.customization.touchGestures,
                         isFullScreen = false,
                         onToggleFullScreen = viewModel::toggleFullScreen,
                         onViewportSizeChanged = viewModel::onViewportSizeChanged,
                         onPinchOrPan = viewModel::onPinchOrPan,
+                        onPanFlingDelta = viewModel::panRawDelta,
                         onMouseWheelZoom = viewModel::onMouseWheelZoom,
                         onPointerHover = viewModel::onPointerHover,
                         onTap = viewModel::onCanvasTap,
-                        onDoubleTap = viewModel::zoomExtents,
+                        onDoubleTap = viewModel::handleDoubleTap,
+                        onLongPress = viewModel::handleLongPress,
+                        onTwoFingerTap = viewModel::handleTwoFingerTap,
+                        onThreeFingerTap = viewModel::handleThreeFingerTap,
                         onSingleDragStart = viewModel::onSingleFingerDragStart,
                         onSingleDrag = viewModel::onSingleFingerDrag,
                         onSingleDragEnd = viewModel::onSingleFingerDragEnd,
@@ -612,7 +680,8 @@ fun CadWorkspaceScreen(
                             viewModel.submitCommandInput(commandText)
                             commandText = ""
                         },
-                        onToggleExpand = viewModel::toggleCommandBarExpanded
+                        onToggleExpand = viewModel::toggleCommandBarExpanded,
+                        onCliFocusChanged = { cliFieldFocused = it }
                     )
 
                     // CAD Precision Status Bar (OSNAP, SNAPS..., GRID, GSNAP, ORTHO, POLAR, DYN, UNITS)
@@ -809,6 +878,35 @@ fun CadWorkspaceScreen(
         )
     }
 
+    if (showCustomizeDialog) {
+        CustomizeWorkspaceDialog(
+            config = state.customization,
+            onSave = viewModel::updateCustomization,
+            onResetDefaults = viewModel::resetCustomizationToDefaults,
+            onDismiss = { showCustomizeDialog = false }
+        )
+    }
+
+    if (state.showCanvasContextMenu) {
+        CanvasQuickContextMenuDialog(
+            lastCommand = state.lastCommandInput,
+            canFinish = state.session.collectedPoints.isNotEmpty(),
+            canUndo = state.canUndo,
+            canRedo = state.canRedo,
+            osnapEnabled = state.snapSettings.osnapEnabled,
+            onRepeatLast = viewModel::repeatLastCommand,
+            onFinish = { viewModel.finishActiveTool(closeShape = false) },
+            onCancel = { viewModel.executeShortcutAction("act:CANCEL") },
+            onUndo = { viewModel.undo() },
+            onRedo = { viewModel.redo() },
+            onZoomExtents = viewModel::zoomExtents,
+            onToggleOsnap = viewModel::toggleOsnap,
+            onToggleFullScreen = viewModel::toggleFullScreen,
+            onOpenCustomize = { showCustomizeDialog = true },
+            onDismiss = viewModel::dismissCanvasContextMenu
+        )
+    }
+
     state.errorDialogPair?.let { (title, message) ->
         AlertDialog(
             onDismissRequest = viewModel::dismissErrorDialog,
@@ -816,6 +914,108 @@ fun CadWorkspaceScreen(
             text = { Text(message) },
             confirmButton = { Button(onClick = viewModel::dismissErrorDialog) { Text("OK") } }
         )
+    }
+}
+
+@Composable
+private fun QuickAccessRibbonBar(
+    state: CadWorkspaceUiState,
+    onRunTrigger: (String) -> Unit,
+    onOpenCustomize: () -> Unit
+) {
+    val pinnedTools = remember(state.customization.toolPrefs) { state.customization.pinnedTools() }
+    val pinnedAliases = remember(state.customization.customAliases) {
+        state.customization.customAliases.filter { it.pinnedQuickAccess }
+    }
+    if (pinnedTools.isEmpty() && pinnedAliases.isEmpty()) return
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(pinnedTools, key = { it.toolId }) { tool ->
+                val isActive = state.activeTool.displayName.equals(tool.commandTrigger, ignoreCase = true)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isActive) CadCyan.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .border(1.dp, if (isActive) CadCyan else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onRunTrigger(tool.commandTrigger) }
+                        .testTag("qab_tool_${tool.commandTrigger.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            toolIconForId(tool.toolId),
+                            contentDescription = tool.effectiveLabel,
+                            tint = if (isActive) CadCyan else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = tool.effectiveLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isActive) CadCyan else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            items(pinnedAliases, key = { "qab_macro_${it.alias}" }) { alias ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = CadAmber.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .border(1.dp, CadAmber.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onRunTrigger(alias.alias) }
+                        .testTag("qab_macro_${alias.alias.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.Bolt, contentDescription = alias.alias, tint = CadAmber, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = alias.alias,
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CadAmber,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            item {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenCustomize)
+                        .testTag("quick_customize_cui_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.Build, contentDescription = "Customize Toolbar", tint = CadCyan, modifier = Modifier.size(14.dp))
+                        Text("CUI", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = CadCyan)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -943,6 +1143,7 @@ private fun ActivePanelHost(
             sessionPointsCount = state.session.collectedPoints.size,
             config = state.toolConfig,
             currentTextStyleName = state.document.currentTextStyleName,
+            customization = state.customization,
             onSelectTool = viewModel::selectTool,
             onUpdateConfig = viewModel::updateToolConfig,
             onFinishShape = viewModel::finishActiveTool,
@@ -952,6 +1153,7 @@ private fun ActivePanelHost(
             activeTool = state.activeTool,
             selectedCount = state.selectedEntities.size,
             config = state.toolConfig,
+            customization = state.customization,
             onSelectTool = viewModel::selectTool,
             onUpdateConfig = viewModel::updateToolConfig,
             onSelectAll = viewModel::selectAll,
@@ -959,6 +1161,7 @@ private fun ActivePanelHost(
         )
         WorkspacePanelTab.DIMENSION -> DimensionToolPanel(
             activeTool = state.activeTool,
+            customization = state.customization,
             onSelectDimension = { viewModel.selectTool(ActiveTool.Dimension(it)) },
             onOpenDimensionSettings = onOpenDimSettings
         )
@@ -972,6 +1175,7 @@ private fun ActivePanelHost(
         )
         WorkspacePanelTab.MEASURE -> MeasureToolPanel(
             state = state,
+            customization = state.customization,
             onSelectMeasure = { viewModel.selectTool(ActiveTool.Measure(it)) },
             onClearMeasurement = viewModel::clearMeasurement
         )
@@ -1086,7 +1290,8 @@ private fun CommandLineBar(
     commandText: String,
     onCommandTextChange: (String) -> Unit,
     onSubmit: () -> Unit,
-    onToggleExpand: () -> Unit
+    onToggleExpand: () -> Unit,
+    onCliFocusChanged: (Boolean) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         AnimatedVisibility(visible = state.commandBarExpanded) {
@@ -1111,7 +1316,10 @@ private fun CommandLineBar(
                     }
                 }
                 if (commandText.isNotBlank()) {
-                    val suggestions = CommandProcessor.allKnownCommands.filter {
+                    val allCmds = remember(state.customization.customAliases) {
+                        (state.customization.customAliases.map { it.alias } + CommandProcessor.allKnownCommands).distinct()
+                    }
+                    val suggestions = allCmds.filter {
                         it.startsWith(commandText.trim().uppercase())
                     }.take(6)
                     if (suggestions.isNotEmpty()) {
@@ -1169,6 +1377,7 @@ private fun CommandLineBar(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
+                    .onFocusChanged { onCliFocusChanged(it.isFocused) }
                     .testTag("command_line_input")
             )
             IconButton(

@@ -19,6 +19,7 @@ import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.DimArrowStyle
 import com.example.cad.model.DimensionTextPosition
 import com.example.cad.model.DimensionType
+import com.example.cad.model.HardwareAccelConfig
 import com.example.cad.model.OsnapType
 import com.example.cad.model.SnapSettings
 import com.example.cad.model.Vec2
@@ -58,6 +59,10 @@ object DesktopRenderer {
     private var scratchStamp = IntArray(1024)
     private var scratchSeq = 1
 
+    @Volatile
+    var lastRenderedVisibleCount: Int = 0
+        private set
+
     fun renderScene(
         g2: Graphics2D,
         doc: CadDocument,
@@ -68,10 +73,17 @@ object DesktopRenderer {
         snapResult: SnapResult?,
         preview: PreviewGeometry,
         spatialIndex: CadSpatialIndex? = null,
-        plotPreviewOnly: Boolean = false
+        plotPreviewOnly: Boolean = false,
+        hardwareConfig: HardwareAccelConfig = HardwareAccelConfig()
     ) {
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g2.setRenderingHint(
+            RenderingHints.KEY_ANTIALIASING,
+            if (hardwareConfig.antiAliasingEnabled) RenderingHints.VALUE_ANTIALIAS_ON else RenderingHints.VALUE_ANTIALIAS_OFF
+        )
+        g2.setRenderingHint(
+            RenderingHints.KEY_TEXT_ANTIALIASING,
+            if (hardwareConfig.antiAliasingEnabled) RenderingHints.VALUE_TEXT_ANTIALIAS_ON else RenderingHints.VALUE_TEXT_ANTIALIAS_OFF
+        )
 
         g2.color = Color(bgTheme.backgroundArgb.toInt(), true)
         g2.fillRect(0, 0, viewport.viewWidthPx.toInt() + 2, viewport.viewHeightPx.toInt() + 2)
@@ -98,6 +110,7 @@ object DesktopRenderer {
         val expanded = visibleBounds.expand(max(visibleBounds.width, visibleBounds.height) * 0.08)
         val entities = doc.entities
         val useIdx = spatialIndex != null && spatialIndex.entityCount == entities.size
+        val lodLimit = hardwareConfig.lodThresholdEntities.coerceAtLeast(250)
 
         if (useIdx) {
             val idx = spatialIndex!!
@@ -109,7 +122,8 @@ object DesktopRenderer {
             }
             idx.queryBounds(expanded, scratchVisible, scratchStamp, scratchSeq)
             val visCount = scratchVisible.size
-            val disableDash = visCount > 2500
+            lastRenderedVisibleCount = visCount
+            val disableDash = hardwareConfig.autoLodOptimization && visCount > lodLimit
             for (k in 0 until visCount) {
                 val eIdx = scratchVisible[k]
                 val entity = entities[eIdx]
@@ -126,18 +140,22 @@ object DesktopRenderer {
                 }
             }
         } else {
-            val disableDash = entities.size > 2500
+            var rendered = 0
+            val disableDash = hardwareConfig.autoLodOptimization && entities.size > lodLimit
             for (entity in entities) {
                 val layer = exactLayerMap[entity.layerName] ?: upperLayerMap[entity.layerName.uppercase()]
                 if (layer != null && (!layer.isOn || layer.isFrozen || (plotPreviewOnly && !layer.isPlottable))) continue
                 if (entity !is CadRay && entity !is CadXLine) {
                     val eb = GeometryEngine.boundsOf(entity, doc.blocks)
                     if (!expanded.intersects(eb)) continue
+                    rendered++
                     drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, null, max(eb.width, eb.height) * viewport.zoom, disableDash, plotPreviewOnly)
                 } else {
+                    rendered++
                     drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, null, 500.0, disableDash, plotPreviewOnly)
                 }
             }
+            lastRenderedVisibleCount = rendered
             if (!plotPreviewOnly) {
                 for (entity in entities) {
                     if (entity.isSelected) drawGrips(g2, entity, viewport)

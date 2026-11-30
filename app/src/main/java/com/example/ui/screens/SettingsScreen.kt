@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
@@ -43,8 +44,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,16 +63,19 @@ import com.example.cad.model.CadGridStyle
 import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.model.WorkspaceCustomizationConfig
 import com.example.data.UserPreferences
 import com.example.data.UserPreferencesRepository
 import com.example.ui.theme.AppThemeMode
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadEmerald
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.workspace.CustomizeWorkspaceDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -80,6 +87,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    var showCustomizeDialog by remember { mutableStateOf(false) }
 
     val saveApkLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
@@ -292,6 +300,68 @@ fun SettingsScreen(
             }
 
             item {
+                val cfg = preferences.customization
+                val hw = cfg.hardwareAccel
+                val tg = cfg.touchGestures
+                SettingSectionCard("Hardware Acceleration, Touch & Workspace CUI") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingsSwitchRow(
+                            title = "GPU Accelerated Canvas Compositing",
+                            subtitle = "Hardware-accelerated RenderNode layer for 60-120fps drafting",
+                            checked = hw.gpuAcceleratedCanvas
+                        ) { enabled ->
+                            scope.launch { prefsRepo.updateCustomization(cfg.copy(hardwareAccel = hw.copy(gpuAcceleratedCanvas = enabled))) }
+                        }
+                        SettingsSwitchRow(
+                            title = "GPU Static Frame Caching",
+                            subtitle = "Caches entity scene during hover/OSNAP & rubber-band previews",
+                            checked = hw.gpuFrameCaching
+                        ) { enabled ->
+                            scope.launch { prefsRepo.updateCustomization(cfg.copy(hardwareAccel = hw.copy(gpuFrameCaching = enabled))) }
+                        }
+                        SettingsSwitchRow(
+                            title = "Live FPS & Frame-Time HUD",
+                            subtitle = "Displays GPU/SW mode, frame latency & culled object counts",
+                            checked = hw.showPerformanceHud
+                        ) { enabled ->
+                            scope.launch { prefsRepo.updateCustomization(cfg.copy(hardwareAccel = hw.copy(showPerformanceHud = enabled))) }
+                        }
+                        SettingsSwitchRow(
+                            title = "Inertial Pan Momentum (Fling)",
+                            subtitle = "Smooth kinetic coasting after quick finger pan",
+                            checked = tg.inertialFlingEnabled
+                        ) { enabled ->
+                            scope.launch { prefsRepo.updateCustomization(cfg.copy(touchGestures = tg.copy(inertialFlingEnabled = enabled))) }
+                        }
+                        SettingsSwitchRow(
+                            title = "Precision Touch Loupe Magnifier",
+                            subtitle = "Displays zoomed target reticle above fingertip while drafting/editing grips",
+                            checked = tg.touchLoupeEnabled
+                        ) { enabled ->
+                            scope.launch { prefsRepo.updateCustomization(cfg.copy(touchGestures = tg.copy(touchLoupeEnabled = enabled))) }
+                        }
+                        Text(
+                            "Pinch Zoom: ${String.format(Locale.US, "%.1fx", tg.pinchZoomSensitivity)} • Pan Speed: ${String.format(Locale.US, "%.1fx", tg.panSensitivity)}",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Slider(
+                            value = tg.pinchZoomSensitivity,
+                            onValueChange = { v -> scope.launch { prefsRepo.updateCustomization(cfg.copy(touchGestures = tg.copy(pinchZoomSensitivity = v))) } },
+                            valueRange = 0.4f..2.5f
+                        )
+                        OutlinedButton(
+                            onClick = { showCustomizeDialog = true },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_open_cui_btn")
+                        ) {
+                            Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Customize Tools, Shortcuts, Macros & Gestures (CUI)...")
+                        }
+                    }
+                }
+            }
+
+            item {
                 val sdkLoaded = DefaultDwgSdkBridge.isNativeLibraryLoaded()
                 SettingSectionCard("DWG / DXF Engine Diagnostics") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -358,6 +428,35 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showCustomizeDialog) {
+        CustomizeWorkspaceDialog(
+            config = preferences.customization,
+            onSave = { updated -> scope.launch { prefsRepo.updateCustomization(updated) } },
+            onResetDefaults = { scope.launch { prefsRepo.updateCustomization(WorkspaceCustomizationConfig()) } },
+            onDismiss = { showCustomizeDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

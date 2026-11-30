@@ -32,6 +32,7 @@ import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.DimensionType
 import com.example.cad.model.SnapSettings
 import com.example.cad.model.Vec2
+import com.example.cad.model.WorkspaceCustomizationConfig
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Cursor
@@ -53,6 +54,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
+import java.util.prefs.Preferences
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.DefaultComboBoxModel
@@ -76,8 +79,14 @@ import javax.swing.UIManager
 import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
+
+    private val desktopPrefs = Preferences.userNodeForPackage(MobileCadFrame::class.java)
+    private var customization: WorkspaceCustomizationConfig =
+        WorkspaceCustomizationConfig.decode(desktopPrefs.get("cui_config_v1", null))
+    private var lastCommandInput: String = "LINE"
 
     private var doc: CadDocument = SampleDrawings.architecturalStudioFloorPlan()
     private var snapSettings: SnapSettings = SnapSettings()
@@ -119,9 +128,11 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         foreground = DesktopTheme.TEXT_PRIMARY
     }
 
+    private lateinit var railPanel: JPanel
     private lateinit var leftToolRail: JScrollPane
     private lateinit var rightInspector: JTabbedPane
     private lateinit var topToolbar: JPanel
+    private lateinit var quickAccessPanel: JPanel
     private lateinit var bottomBar: JPanel
     private lateinit var fullScreenExitFloat: JButton
     private lateinit var osnapBtn: JButton
@@ -227,7 +238,8 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 override fun mouseDragged(e: MouseEvent) {
                     val last = lastDragPoint ?: return
                     if (panning) {
-                        viewport = viewport.panByScreenDelta((e.x - last.x).toDouble(), (e.y - last.y).toDouble())
+                        val sens = customization.touchGestures.panSensitivity.toDouble()
+                        viewport = viewport.panByScreenDelta((e.x - last.x) * sens, (e.y - last.y) * sens)
                         lastDragPoint = e.point
                         repaint()
                         return
@@ -261,14 +273,20 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             })
 
             addMouseWheelListener { e ->
-                val factor = if (e.wheelRotation < 0) 1.15 else 1.0 / 1.15
+                val sens = customization.touchGestures.pinchZoomSensitivity.toDouble()
+                val step = 1.0 + 0.15 * sens
+                val factor = if (e.wheelRotation < 0) step else 1.0 / step
                 viewport = viewport.zoomAtScreenPoint(factor, e.x.toDouble(), e.y.toDouble())
                 repaint()
             }
         }
 
+        private var lastRenderNs = 0L
+        private var smoothedFps = 60
+
         override fun paintComponent(g: Graphics) {
             super.paintComponent(g)
+            val startNs = System.nanoTime()
             val g2 = g as Graphics2D
             viewport = viewport.copy(
                 viewWidthPx = width.toDouble().coerceAtLeast(100.0),
@@ -285,8 +303,37 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 snapResult = activeSnap,
                 preview = preview,
                 spatialIndex = spatialIndex,
-                plotPreviewOnly = false
+                plotPreviewOnly = false,
+                hardwareConfig = customization.hardwareAccel
             )
+            val endNs = System.nanoTime()
+            if (lastRenderNs > 0L) {
+                val intervalNs = endNs - lastRenderNs
+                if (intervalNs in 2_000_000L..250_000_000L) {
+                    val fps = (1_000_000_000f / intervalNs.toFloat()).roundToInt().coerceIn(1, 144)
+                    smoothedFps = ((smoothedFps * 3 + fps) / 4).coerceIn(1, 144)
+                }
+            }
+            lastRenderNs = endNs
+
+            if (customization.hardwareAccel.showPerformanceHud) {
+                val drawMs = (endNs - startNs) / 1_000_000.0
+                val modeStr = if (customization.hardwareAccel.gpuAcceleratedCanvas) "GPU" else "SW"
+                val hudText = String.format(
+                    Locale.US,
+                    "%s • %d FPS (%.1fms) • %d/%d",
+                    modeStr,
+                    smoothedFps,
+                    drawMs,
+                    DesktopRenderer.lastRenderedVisibleCount,
+                    doc.entities.size
+                )
+                g2.color = Color(19, 27, 38, 210)
+                g2.fillRoundRect(10, 10, 265, 24, 8, 8)
+                g2.color = if (customization.hardwareAccel.gpuAcceleratedCanvas) DesktopTheme.ACCENT_GREEN else DesktopTheme.ACCENT_AMBER
+                g2.font = Font(Font.MONOSPACED, Font.BOLD, 11)
+                g2.drawString(hudText, 18, 26)
+            }
         }
     }
 
@@ -367,15 +414,16 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             add(item("Text Style Manager... (ST)") { openTextStyleManager() })
             add(item("Dimension Style Manager... (DST)") { openDimensionStyleManager() })
             add(item("Drawing Units... (UN)") { openUnitSettings() })
+            addSeparator()
+            add(item("Customize Tools, Shortcuts & GPU... (CUI)") { openCustomizeWorkspace() })
         })
 
         jMenuBar = bar
     }
 
     private fun buildToolbarsAndDocks() {
-        topToolbar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 5)).apply {
+        val mainButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 5)).apply {
             DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
-            border = BorderFactory.createMatteBorder(0, 0, 1, 0, DesktopTheme.BORDER)
             add(DesktopTheme.button("Open DXF/DWG").apply { addActionListener { openDrawingDialog() } })
             add(DesktopTheme.button("Save DXF").apply { addActionListener { saveDxfDialog() } })
             add(DesktopTheme.button("Undo").apply { addActionListener { performUndo() } })
@@ -397,61 +445,29 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             add(DesktopTheme.button("Zoom Fit").apply { addActionListener { zoomExtents() } })
             add(DesktopTheme.button("Plot Preview", accent = true).apply { addActionListener { DesktopDialogs.showPlotPreviewDialog(this@MobileCadFrame, doc) } })
             add(DesktopTheme.button("Full Screen").apply { addActionListener { toggleFullScreenCanvas() } })
+            add(DesktopTheme.button("Customize (CUI)").apply { addActionListener { openCustomizeWorkspace() } })
         }
 
-        val railPanel = JPanel().apply {
+        quickAccessPanel = JPanel(FlowLayout(FlowLayout.LEFT, 5, 3)).apply {
+            DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
+            border = BorderFactory.createMatteBorder(1, 0, 0, 0, DesktopTheme.BORDER)
+        }
+
+        topToolbar = JPanel(BorderLayout()).apply {
+            DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
+            border = BorderFactory.createMatteBorder(0, 0, 1, 0, DesktopTheme.BORDER)
+            add(mainButtonsRow, BorderLayout.NORTH)
+            add(quickAccessPanel, BorderLayout.SOUTH)
+        }
+
+        railPanel = JPanel().apply {
             layout = GridLayout(0, 1, 4, 4)
             DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
             border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
-
-            fun addSection(title: String) {
-                add(DesktopTheme.label(title, muted = true, bold = true).apply {
-                    font = font.deriveFont(10f)
-                })
-            }
-
-            addSection("NAVIGATION")
-            add(DesktopTheme.button("Select").apply { addActionListener { setActiveTool(ActiveTool.Select, "SELECT: Click object or drag Window/Crossing box") } })
-            add(DesktopTheme.button("Pan").apply { addActionListener { setActiveTool(ActiveTool.Pan, "PAN: Drag canvas") } })
-
-            addSection("DRAW")
-            DrawTool.entries.forEach { t ->
-                add(DesktopTheme.button(t.label).apply {
-                    addActionListener { setActiveTool(ActiveTool.Draw(t), "${t.commandName}: Click canvas or enter coordinates") }
-                })
-            }
-
-            addSection("MODIFY")
-            listOf(
-                ModifyTool.MOVE, ModifyTool.COPY, ModifyTool.ROTATE, ModifyTool.MIRROR,
-                ModifyTool.OFFSET, ModifyTool.TRIM, ModifyTool.EXTEND, ModifyTool.FILLET,
-                ModifyTool.CHAMFER, ModifyTool.SCALE, ModifyTool.EXPLODE, ModifyTool.JOIN,
-                ModifyTool.ERASE
-            ).forEach { m ->
-                add(DesktopTheme.button(m.label).apply {
-                    addActionListener { handleModifyToolSelect(m) }
-                })
-            }
-
-            addSection("DIMENSION")
-            listOf(
-                DimensionType.LINEAR, DimensionType.ALIGNED, DimensionType.RADIUS,
-                DimensionType.DIAMETER, DimensionType.ANGULAR, DimensionType.LEADER
-            ).forEach { d ->
-                add(DesktopTheme.button(d.label).apply {
-                    addActionListener { setActiveTool(ActiveTool.Dimension(d), "${d.commandName}: Specify dimension points") }
-                })
-            }
-
-            addSection("MEASURE")
-            listOf(MeasureTool.DISTANCE, MeasureTool.AREA, MeasureTool.COORDINATE).forEach { ms ->
-                add(DesktopTheme.button(ms.label).apply {
-                    addActionListener { setActiveTool(ActiveTool.Measure(ms), "${ms.commandName}: Pick point(s)") }
-                })
-            }
         }
+        rebuildCustomizedToolbars()
         leftToolRail = JScrollPane(railPanel).apply {
-            preferredSize = Dimension(142, 600)
+            preferredSize = Dimension(150, 600)
             border = BorderFactory.createMatteBorder(0, 0, 0, 1, DesktopTheme.BORDER)
             verticalScrollBar.unitIncrement = 16
         }
@@ -552,27 +568,132 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(KeyEventDispatcher { e ->
             if (e.id != KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
             val textFocused = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner is JTextField
-            when {
-                e.keyCode == KeyEvent.VK_F3 -> { snapSettings = snapSettings.copy(osnapEnabled = !snapSettings.osnapEnabled); refreshStatusFlags(); true }
-                e.keyCode == KeyEvent.VK_F7 -> { snapSettings = snapSettings.copy(gridVisible = !snapSettings.gridVisible); refreshStatusFlags(); canvasPanel.repaint(); true }
-                e.keyCode == KeyEvent.VK_F8 -> { snapSettings = snapSettings.copy(orthoMode = !snapSettings.orthoMode); refreshStatusFlags(); true }
-                e.keyCode == KeyEvent.VK_F9 -> { snapSettings = snapSettings.copy(gridSnapEnabled = !snapSettings.gridSnapEnabled); refreshStatusFlags(); true }
-                e.keyCode == KeyEvent.VK_F10 -> { snapSettings = snapSettings.copy(polarTracking = !snapSettings.polarTracking); refreshStatusFlags(); true }
-                e.keyCode == KeyEvent.VK_F11 -> { toggleFullScreenCanvas(); true }
-                e.isControlDown && e.keyCode == KeyEvent.VK_Z -> { performUndo(); true }
-                e.isControlDown && e.keyCode == KeyEvent.VK_Y -> { performRedo(); true }
-                e.isControlDown && e.keyCode == KeyEvent.VK_O -> { openDrawingDialog(); true }
-                e.isControlDown && e.keyCode == KeyEvent.VK_S -> { saveDxfDialog(); true }
-                e.isControlDown && e.keyCode == KeyEvent.VK_P -> { DesktopDialogs.showPlotPreviewDialog(this, doc); true }
-                e.isControlDown && e.keyCode == KeyEvent.VK_A && !textFocused -> { selectAllEntities(); true }
-                e.keyCode == KeyEvent.VK_ESCAPE -> {
-                    if (isFullScreenCanvas) toggleFullScreenCanvas() else cancelActiveTool()
-                    true
-                }
-                e.keyCode == KeyEvent.VK_DELETE && !textFocused -> { eraseSelectedEntities(); true }
-                else -> false
+            val keyName = DesktopDialogs.desktopKeyCodeToName(e.keyCode) ?: return@KeyEventDispatcher false
+            val ctrl = e.isControlDown
+            val shift = e.isShiftDown
+            val alt = e.isAltDown
+            val isFuncOrMod = ctrl || alt || keyName.startsWith("F") || keyName == "ESC"
+            if (textFocused && !isFuncOrMod) return@KeyEventDispatcher false
+            val matched = customization.findMatchingShortcut(keyName, ctrl, shift, alt)
+            if (matched != null) {
+                return@KeyEventDispatcher executeShortcutAction(matched.actionId)
             }
+            if (ctrl && keyName == "O") {
+                openDrawingDialog()
+                return@KeyEventDispatcher true
+            }
+            false
         })
+    }
+
+    private fun executeShortcutAction(actionId: String): Boolean {
+        when (actionId) {
+            "act:UNDO" -> performUndo()
+            "act:REDO" -> performRedo()
+            "act:SAVE" -> saveDxfDialog()
+            "act:SELECT_ALL" -> selectAllEntities()
+            "act:DESELECT" -> deselectAllEntities()
+            "act:ERASE" -> eraseSelectedEntities()
+            "act:CANCEL" -> {
+                if (isFullScreenCanvas) toggleFullScreenCanvas() else cancelActiveTool()
+            }
+            "act:FINISH" -> finishActiveTool()
+            "act:REPEAT_LAST" -> submitCommand(lastCommandInput)
+            "act:OSNAP" -> { snapSettings = snapSettings.copy(osnapEnabled = !snapSettings.osnapEnabled); refreshStatusFlags() }
+            "act:GRID" -> { snapSettings = snapSettings.copy(gridVisible = !snapSettings.gridVisible); refreshStatusFlags(); canvasPanel.repaint() }
+            "act:ORTHO" -> { snapSettings = snapSettings.copy(orthoMode = !snapSettings.orthoMode); refreshStatusFlags() }
+            "act:GRIDSNAP" -> { snapSettings = snapSettings.copy(gridSnapEnabled = !snapSettings.gridSnapEnabled); refreshStatusFlags() }
+            "act:POLAR" -> { snapSettings = snapSettings.copy(polarTracking = !snapSettings.polarTracking); refreshStatusFlags() }
+            "act:FULLSCREEN" -> toggleFullScreenCanvas()
+            "act:PLOT_PREVIEW" -> DesktopDialogs.showPlotPreviewDialog(this, doc)
+            "act:ZOOM_EXTENTS" -> zoomExtents()
+            "dlg:LAYERS" -> openLayerManager()
+            "dlg:DSETTINGS" -> openDraftingSettings()
+            "dlg:TEXTSTYLE" -> openTextStyleManager()
+            "dlg:DIMSTYLE" -> openDimensionStyleManager()
+            "dlg:UNITS" -> openUnitSettings()
+            "dlg:CUSTOMIZE" -> openCustomizeWorkspace()
+            else -> {
+                if (actionId.startsWith("tool:")) {
+                    submitCommand(actionId.substringAfterLast(':'))
+                } else if (actionId.startsWith("macro:")) {
+                    submitCommand(actionId.removePrefix("macro:"))
+                } else {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun rebuildCustomizedToolbars() {
+        quickAccessPanel.removeAll()
+        quickAccessPanel.isVisible = customization.showQuickAccessBar
+        if (customization.showQuickAccessBar) {
+            quickAccessPanel.add(DesktopTheme.label("Quick:", muted = true))
+            customization.pinnedTools().forEach { pref ->
+                quickAccessPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
+                    addActionListener { submitCommand(pref.commandTrigger) }
+                })
+            }
+            customization.customAliases.filter { it.pinnedQuickAccess }.forEach { alias ->
+                quickAccessPanel.add(DesktopTheme.button("⚡ ${alias.alias}", accent = true).apply {
+                    toolTipText = alias.targetCommand
+                    addActionListener { submitCommand(alias.alias) }
+                })
+            }
+        }
+
+        railPanel.removeAll()
+        fun addSection(title: String) {
+            railPanel.add(DesktopTheme.label(title, muted = true, bold = true).apply {
+                font = font.deriveFont(10f)
+            })
+        }
+        addSection("NAVIGATION")
+        railPanel.add(DesktopTheme.button("Select").apply { addActionListener { setActiveTool(ActiveTool.Select, "SELECT: Click object or drag Window/Crossing box") } })
+        railPanel.add(DesktopTheme.button("Pan").apply { addActionListener { setActiveTool(ActiveTool.Pan, "PAN: Drag canvas") } })
+
+        val drawPrefs = customization.orderedToolsForCategory("DRAW")
+        if (drawPrefs.isNotEmpty()) {
+            addSection("DRAW")
+            drawPrefs.forEach { pref ->
+                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
+                    addActionListener { submitCommand(pref.commandTrigger) }
+                })
+            }
+        }
+        val modPrefs = customization.orderedToolsForCategory("MODIFY")
+        if (modPrefs.isNotEmpty()) {
+            addSection("MODIFY")
+            modPrefs.forEach { pref ->
+                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
+                    addActionListener { submitCommand(pref.commandTrigger) }
+                })
+            }
+        }
+        val dimPrefs = customization.orderedToolsForCategory("DIMENSION")
+        if (dimPrefs.isNotEmpty()) {
+            addSection("DIMENSION")
+            dimPrefs.forEach { pref ->
+                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
+                    addActionListener { submitCommand(pref.commandTrigger) }
+                })
+            }
+        }
+        val measPrefs = customization.orderedToolsForCategory("MEASURE")
+        if (measPrefs.isNotEmpty()) {
+            addSection("MEASURE")
+            measPrefs.forEach { pref ->
+                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
+                    addActionListener { submitCommand(pref.commandTrigger) }
+                })
+            }
+        }
+        quickAccessPanel.revalidate()
+        quickAccessPanel.repaint()
+        railPanel.revalidate()
+        railPanel.repaint()
     }
 
     private fun toggleFullScreenCanvas() {
@@ -680,6 +801,13 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     }
 
     private fun submitCommand(raw: String) {
+        val steps = CommandProcessor.expandMacroSteps(raw, customization)
+        for (step in steps) {
+            executeSingleCommandStep(step)
+        }
+    }
+
+    private fun executeSingleCommandStep(raw: String) {
         when (val parsed = CommandProcessor.parse(raw, session.collectedPoints.lastOrNull())) {
             is ParsedCliInput.SwitchTool -> {
                 if (parsed.tool is ActiveTool.Modify && parsed.tool.tool.isImmediateAction) {
@@ -724,6 +852,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 "DIMSTYLE" -> openDimensionStyleManager()
                 "UNITS" -> openUnitSettings()
                 "DSETTINGS" -> openDraftingSettings()
+                "CUSTOMIZE" -> openCustomizeWorkspace()
                 "PREVIEW" -> DesktopDialogs.showPlotPreviewDialog(this, doc)
                 "FULLSCREEN" -> toggleFullScreenCanvas()
                 "PROPERTIES" -> rightInspector.selectedIndex = 0
@@ -732,7 +861,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             is ParsedCliInput.RedoCommand -> { repeat(parsed.steps) { performRedo() } }
             ParsedCliInput.Help -> JOptionPane.showMessageDialog(
                 this,
-                "Commands: L (Line), PL (Polyline), REC, C (Circle), A (Arc), T (Text), M, CO, RO, MI, O, TR, EX, F, CHA, SC, DLI, DAL, DRA, DDI, LA (Layer), ST (Text Style), DST (Dim Style), UN (Units), DS (OSNAP/Grid), PRE (Plot Preview), FS (Full Screen), U (Undo), REDO, ZE"
+                "Commands: L (Line), PL (Polyline), REC, C (Circle), A (Arc), T (Text), M, CO, RO, MI, O, TR, EX, F, CHA, SC, DLI, DAL, DRA, DDI, LA (Layer), ST (Text Style), DST (Dim Style), UN (Units), DS (OSNAP/Grid), CUI (Customize), PRE (Plot Preview), FS (Full Screen), U (Undo), REDO, ZE"
             )
             is ParsedCliInput.Unknown -> promptLabel.text = "Unknown command '${parsed.raw}'. Try HELP or ESC."
         }
@@ -777,6 +906,13 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     private fun setActiveTool(tool: ActiveTool, msg: String) {
         activeTool = tool
         session = ToolSession()
+        when (tool) {
+            is ActiveTool.Draw -> lastCommandInput = tool.tool.commandName
+            is ActiveTool.Modify -> lastCommandInput = tool.tool.commandName
+            is ActiveTool.Dimension -> lastCommandInput = tool.type.commandName
+            is ActiveTool.Measure -> lastCommandInput = tool.tool.commandName
+            else -> Unit
+        }
         promptLabel.text = msg
         canvasPanel.repaint()
     }
@@ -1070,6 +1206,16 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         }
     }
 
+    private fun openCustomizeWorkspace() {
+        DesktopDialogs.showCustomizeWorkspaceDialog(this, customization) { updated ->
+            customization = updated
+            desktopPrefs.put("cui_config_v1", updated.encode())
+            rebuildCustomizedToolbars()
+            canvasPanel.repaint()
+            promptLabel.text = "Workspace CUI updated (${updated.customAliases.size} macros, ${updated.shortcuts.count { it.keyCodeName.isNotBlank() }} shortcuts)"
+        }
+    }
+
     private fun openUnitSettings() {
         DesktopDialogs.showUnitSettingsDialog(this, doc) { newUnits, newFmt, newAngFmt, newAngPrec, cw, scaleExisting ->
             val oldUnits = doc.units
@@ -1163,6 +1309,10 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
 }
 
 fun main() {
+    // Enable GPU Hardware Acceleration (Direct3D on Windows + Translucent VRAM caching) before initializing Swing/AWT
+    System.setProperty("sun.java2d.translaccel", "true")
+    System.setProperty("sun.java2d.ddscale", "true")
+    System.setProperty("sun.java2d.d3d", "true")
     SwingUtilities.invokeLater {
         try {
             UIManager.setLookAndFeel(UIManager.getCrossPlatformLookAndFeelClassName())

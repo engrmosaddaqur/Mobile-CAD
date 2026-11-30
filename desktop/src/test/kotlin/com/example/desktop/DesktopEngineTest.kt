@@ -18,8 +18,10 @@ import com.example.cad.model.CadTextStyle
 import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.model.HardwareAccelConfig
 import com.example.cad.model.SnapSettings
 import com.example.cad.model.Vec2
+import com.example.cad.model.WorkspaceCustomizationConfig
 import com.example.cad.render.PreviewGeometry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -96,6 +98,22 @@ class DesktopEngineTest {
                 preview = PreviewGeometry(),
                 plotPreviewOnly = true
             )
+            DesktopRenderer.renderScene(
+                g2 = g2,
+                doc = sample,
+                viewport = vp,
+                snapSettings = SnapSettings(gridVisible = true),
+                bgTheme = CanvasBackgroundTheme.CAD_BLACK,
+                cursorWorld = Vec2.ZERO,
+                snapResult = null,
+                preview = PreviewGeometry(),
+                hardwareConfig = HardwareAccelConfig(
+                    antiAliasingEnabled = false,
+                    autoLodOptimization = true,
+                    lodThresholdEntities = 300
+                )
+            )
+            assertTrue(DesktopRenderer.lastRenderedVisibleCount >= 0)
         } finally {
             g2.dispose()
         }
@@ -143,5 +161,8 @@ class DesktopEngineTest {
         undoMgr.record(doc, "Edit")
         assertTrue(undoMgr.canUndo)
         assertEquals(ParsedCliInput.OpenDialog("PREVIEW"), CommandProcessor.parse("PRE", null))
+        assertEquals(ParsedCliInput.OpenDialog("CUSTOMIZE"), CommandProcessor.parse("CUI", null))
+        val steps = CommandProcessor.expandMacroSteps("BOX50", WorkspaceCustomizationConfig())
+        assertEquals(listOf("REC", "0,0", "50,50", "ZE"), steps)
     }
 }

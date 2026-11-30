@@ -33,6 +33,7 @@ import com.example.cad.model.DimArrowStyle
 import com.example.cad.model.DimensionStyle
 import com.example.cad.model.DimensionTextPosition
 import com.example.cad.model.DimensionType
+import com.example.cad.model.HardwareAccelConfig
 import com.example.cad.model.OsnapType
 import com.example.cad.model.SnapSettings
 import com.example.cad.model.Vec2
@@ -58,11 +59,15 @@ object CadCanvasRenderer {
 
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    // Pre-allocated scratch buffers reused across frames to eliminate GC churn at 60fps
+    // Pre-allocated scratch buffers reused across frames to eliminate GC churn at 60-120fps
     private val scratchPath = Path()
     private val scratchVisibleIndices = IntArrayList(1024)
     private var scratchStamp = IntArray(1024)
     private var scratchStampSeq = 1
+
+    @Volatile
+    var lastRenderedVisibleCount: Int = 0
+        private set
 
     private val previewDashEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 6f), 0f)
     private val selectedDashEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 6f), 0f)
@@ -88,8 +93,43 @@ object CadCanvasRenderer {
         preview: PreviewGeometry,
         spatialIndex: CadSpatialIndex? = null,
         crosshairSizeRatio: Float = 0.06f,
-        plotPreviewOnly: Boolean = false
+        plotPreviewOnly: Boolean = false,
+        hardwareConfig: HardwareAccelConfig = HardwareAccelConfig()
     ) {
+        renderBaseScene(
+            doc = doc,
+            viewport = viewport,
+            snapSettings = snapSettings,
+            bgTheme = bgTheme,
+            spatialIndex = spatialIndex,
+            plotPreviewOnly = plotPreviewOnly,
+            hardwareConfig = hardwareConfig
+        )
+        if (!plotPreviewOnly) {
+            renderInteractiveOverlay(
+                doc = doc,
+                viewport = viewport,
+                bgTheme = bgTheme,
+                cursorWorld = cursorWorld,
+                snapResult = snapResult,
+                preview = preview,
+                crosshairSizeRatio = crosshairSizeRatio
+            )
+        }
+    }
+
+    fun DrawScope.renderBaseScene(
+        doc: CadDocument,
+        viewport: ViewportState,
+        snapSettings: SnapSettings,
+        bgTheme: CanvasBackgroundTheme,
+        spatialIndex: CadSpatialIndex? = null,
+        plotPreviewOnly: Boolean = false,
+        hardwareConfig: HardwareAccelConfig = HardwareAccelConfig()
+    ) {
+        nativeTextPaint.isAntiAlias = hardwareConfig.antiAliasingEnabled
+        nativeTextPaint.isSubpixelText = hardwareConfig.antiAliasingEnabled
+
         val bgColor = Color(bgTheme.backgroundArgb)
         drawRect(color = bgColor)
 
@@ -111,7 +151,7 @@ object CadCanvasRenderer {
             drawAxesAndUcs(viewport, bgTheme.isDarkCanvas)
         }
 
-        // 4. Entities (spatial-index O(k) frustum culled + adaptive LOD for 60fps on massive DWGs/DXFs)
+        // 4. Entities (spatial-index O(k) frustum culled + adaptive LOD for 60-120fps on massive DWGs/DXFs)
         val exactLayerMap = HashMap<String, CadLayer>(doc.layers.size * 2)
         val upperLayerMap = HashMap<String, CadLayer>(doc.layers.size * 2)
         for (layer in doc.layers) {
@@ -122,6 +162,7 @@ object CadCanvasRenderer {
 
         val entities = doc.entities
         val useIndex = spatialIndex != null && spatialIndex.entityCount == entities.size
+        val lodLimit = hardwareConfig.lodThresholdEntities.coerceAtLeast(200)
 
         if (useIndex) {
             val idx = spatialIndex!!
@@ -136,7 +177,8 @@ object CadCanvasRenderer {
 
             idx.queryBounds(expandedBounds, scratchVisibleIndices, scratchStamp, scratchStampSeq)
             val visCount = scratchVisibleIndices.size
-            val disableDashesForSpeed = visCount > 2500
+            lastRenderedVisibleCount = visCount
+            val disableDashesForSpeed = hardwareConfig.autoLodOptimization && visCount > lodLimit
             val zoom = viewport.zoom
 
             for (k in 0 until visCount) {
@@ -150,8 +192,7 @@ object CadCanvasRenderer {
                 val pxH = eb.height * zoom
                 val maxDimPx = max(pxW, pxH)
 
-                // Sub-pixel LOD culling when zoomed far out on dense 50k+ entity drawings
-                if (!entity.isSelected && entity !is CadRay && entity !is CadXLine) {
+                if (hardwareConfig.autoLodOptimization && !entity.isSelected && entity !is CadRay && entity !is CadXLine) {
                     if (maxDimPx < 0.35 && visCount > 300) continue
                     if (maxDimPx < 1.1 && visCount > 600) {
                         val sp = viewport.worldToScreen(eb.center)
@@ -178,7 +219,6 @@ object CadCanvasRenderer {
                 )
             }
 
-            // 5. Object Grips for selected entities (O(selected) instead of scanning all entities)
             if (!plotPreviewOnly) {
                 for (selIdx in idx.selectedIndices) {
                     val entity = entities[selIdx]
@@ -187,8 +227,8 @@ object CadCanvasRenderer {
                 }
             }
         } else {
-            val visApprox = entities.size
-            val disableDashesForSpeed = visApprox > 2500
+            var rendered = 0
+            val disableDashesForSpeed = hardwareConfig.autoLodOptimization && entities.size > lodLimit
             for (entity in entities) {
                 val layer = exactLayerMap[entity.layerName] ?: upperLayerMap[entity.layerName.uppercase()]
                 if (layer != null && (!layer.isOn || layer.isFrozen || (plotPreviewOnly && !layer.isPlottable))) continue
@@ -196,21 +236,32 @@ object CadCanvasRenderer {
                 if (entity !is CadRay && entity !is CadXLine) {
                     val eb = GeometryEngine.boundsOf(entity, doc.blocks)
                     if (!expandedBounds.intersects(eb)) continue
+                    rendered++
                     val maxDimPx = max(eb.width, eb.height) * viewport.zoom
                     drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = maxDimPx, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly)
                 } else {
+                    rendered++
                     drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = 500.0, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly)
                 }
             }
+            lastRenderedVisibleCount = rendered
             if (!plotPreviewOnly) {
                 for (entity in entities) {
                     if (entity.isSelected) drawEntityGrips(entity, viewport)
                 }
             }
         }
+    }
 
-        if (plotPreviewOnly) return
-
+    fun DrawScope.renderInteractiveOverlay(
+        doc: CadDocument,
+        viewport: ViewportState,
+        bgTheme: CanvasBackgroundTheme,
+        cursorWorld: Vec2?,
+        snapResult: SnapResult?,
+        preview: PreviewGeometry,
+        crosshairSizeRatio: Float = 0.06f
+    ) {
         // 6. Preview Entities (rubber-band)
         for (pEntity in preview.entities) {
             drawCadEntity(pEntity, doc, null, viewport, bgTheme.isDarkCanvas, isPreview = true, spatialIndex = null, screenExtentPx = 500.0, suppressDashing = false)

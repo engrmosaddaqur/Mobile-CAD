@@ -13,6 +13,7 @@ import com.example.cad.model.CadGridStyle
 import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.model.WorkspaceCustomizationConfig
 import com.example.ui.theme.AppThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -33,7 +34,8 @@ data class UserPreferences(
     val majorLineEvery: Int = 5,
     val snapAperturePx: Float = 24f,
     val polarIncrementDeg: Double = 45.0,
-    val showCrosshairCoords: Boolean = true
+    val showCrosshairCoords: Boolean = true,
+    val customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -53,6 +55,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SNAP_APERTURE_PX = floatPreferencesKey("snap_aperture_px")
         val POLAR_INC = doublePreferencesKey("polar_increment_deg")
         val SHOW_COORDS = booleanPreferencesKey("show_crosshair_coords")
+        val CUSTOMIZATION = stringPreferencesKey("workspace_customization_v1")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.cadPrefsDataStore.data.map { prefs ->
@@ -70,7 +73,8 @@ class UserPreferencesRepository(private val context: Context) {
             majorLineEvery = prefs[Keys.MAJOR_LINE_EVERY] ?: 5,
             snapAperturePx = prefs[Keys.SNAP_APERTURE_PX] ?: 24f,
             polarIncrementDeg = prefs[Keys.POLAR_INC] ?: 45.0,
-            showCrosshairCoords = prefs[Keys.SHOW_COORDS] ?: true
+            showCrosshairCoords = prefs[Keys.SHOW_COORDS] ?: true,
+            customization = WorkspaceCustomizationConfig.decode(prefs[Keys.CUSTOMIZATION])
         )
     }
 
@@ -123,5 +127,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun updatePolarIncrement(deg: Double) {
         context.cadPrefsDataStore.edit { it[Keys.POLAR_INC] = deg }
+    }
+
+    suspend fun updateCustomization(config: WorkspaceCustomizationConfig) {
+        context.cadPrefsDataStore.edit { it[Keys.CUSTOMIZATION] = config.encode() }
     }
 }

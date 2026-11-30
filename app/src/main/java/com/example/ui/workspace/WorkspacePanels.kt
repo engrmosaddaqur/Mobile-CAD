@@ -78,6 +78,7 @@ import com.example.cad.engine.MeasureTool
 import com.example.cad.engine.ModifyTool
 import com.example.cad.engine.ToolNumericConfig
 import com.example.cad.model.DimensionType
+import com.example.cad.model.WorkspaceCustomizationConfig
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCyan
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -88,11 +89,15 @@ fun DrawToolPanel(
     sessionPointsCount: Int,
     config: ToolNumericConfig,
     currentTextStyleName: String = "Standard",
+    customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig(),
     onSelectTool: (ActiveTool) -> Unit,
     onUpdateConfig: ((ToolNumericConfig) -> ToolNumericConfig) -> Unit,
     onFinishShape: (Boolean) -> Unit,
     onOpenTextStyles: () -> Unit = {}
 ) {
+    val orderedPrefs = remember(customization.toolPrefs) {
+        customization.orderedToolsForCategory("DRAW")
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -103,15 +108,18 @@ fun DrawToolPanel(
             contentPadding = PaddingValues(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(DrawTool.entries) { tool ->
-                val isSelected = activeTool == ActiveTool.Draw(tool)
-                ToolGridChip(
-                    icon = drawToolIcon(tool),
-                    label = tool.label,
-                    selected = isSelected,
-                    tag = "draw_tool_${tool.commandName.lowercase()}",
-                    onClick = { onSelectTool(ActiveTool.Draw(tool)) }
-                )
+            items(orderedPrefs, key = { it.toolId }) { pref ->
+                val tool = DrawTool.entries.firstOrNull { "DRAW:${it.commandName}" == pref.toolId }
+                if (tool != null) {
+                    val isSelected = activeTool == ActiveTool.Draw(tool)
+                    ToolGridChip(
+                        icon = drawToolIcon(tool),
+                        label = pref.effectiveLabel,
+                        selected = isSelected,
+                        tag = "draw_tool_${tool.commandName.lowercase()}",
+                        onClick = { onSelectTool(ActiveTool.Draw(tool)) }
+                    )
+                }
             }
         }
 
@@ -157,11 +165,15 @@ fun ModifyToolPanel(
     activeTool: ActiveTool,
     selectedCount: Int,
     config: ToolNumericConfig,
+    customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig(),
     onSelectTool: (ActiveTool) -> Unit,
     onUpdateConfig: ((ToolNumericConfig) -> ToolNumericConfig) -> Unit,
     onSelectAll: () -> Unit,
     onDeselectAll: () -> Unit
 ) {
+    val orderedPrefs = remember(customization.toolPrefs) {
+        customization.orderedToolsForCategory("MODIFY")
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -172,15 +184,18 @@ fun ModifyToolPanel(
             contentPadding = PaddingValues(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(ModifyTool.entries) { tool ->
-                val isSelected = activeTool == ActiveTool.Modify(tool)
-                ToolGridChip(
-                    icon = modifyToolIcon(tool),
-                    label = tool.label,
-                    selected = isSelected,
-                    tag = "modify_tool_${tool.commandName.lowercase()}",
-                    onClick = { onSelectTool(ActiveTool.Modify(tool)) }
-                )
+            items(orderedPrefs, key = { it.toolId }) { pref ->
+                val tool = ModifyTool.entries.firstOrNull { "MOD:${it.commandName}" == pref.toolId }
+                if (tool != null) {
+                    val isSelected = activeTool == ActiveTool.Modify(tool)
+                    ToolGridChip(
+                        icon = modifyToolIcon(tool),
+                        label = pref.effectiveLabel,
+                        selected = isSelected,
+                        tag = "modify_tool_${tool.commandName.lowercase()}",
+                        onClick = { onSelectTool(ActiveTool.Modify(tool)) }
+                    )
+                }
             }
         }
 
@@ -313,9 +328,13 @@ private fun ModifyParamBadge(
 @Composable
 fun DimensionToolPanel(
     activeTool: ActiveTool,
+    customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig(),
     onSelectDimension: (DimensionType) -> Unit,
     onOpenDimensionSettings: () -> Unit
 ) {
+    val orderedPrefs = remember(customization.toolPrefs) {
+        customization.orderedToolsForCategory("DIMENSION")
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -326,14 +345,17 @@ fun DimensionToolPanel(
             contentPadding = PaddingValues(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(DimensionType.entries) { type ->
-                ToolGridChip(
-                    icon = Icons.Default.Straighten,
-                    label = type.label,
-                    selected = activeTool == ActiveTool.Dimension(type),
-                    tag = "dim_tool_${type.commandName.lowercase()}",
-                    onClick = { onSelectDimension(type) }
-                )
+            items(orderedPrefs, key = { it.toolId }) { pref ->
+                val type = DimensionType.entries.firstOrNull { "DIM:${it.commandName}" == pref.toolId }
+                if (type != null) {
+                    ToolGridChip(
+                        icon = Icons.Default.Straighten,
+                        label = pref.effectiveLabel,
+                        selected = activeTool == ActiveTool.Dimension(type),
+                        tag = "dim_tool_${type.commandName.lowercase()}",
+                        onClick = { onSelectDimension(type) }
+                    )
+                }
             }
             item {
                 ToolGridChip(
@@ -351,9 +373,13 @@ fun DimensionToolPanel(
 @Composable
 fun MeasureToolPanel(
     state: CadWorkspaceUiState,
+    customization: WorkspaceCustomizationConfig = state.customization,
     onSelectMeasure: (MeasureTool) -> Unit,
     onClearMeasurement: () -> Unit
 ) {
+    val orderedPrefs = remember(customization.toolPrefs) {
+        customization.orderedToolsForCategory("MEASURE")
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -364,14 +390,17 @@ fun MeasureToolPanel(
             contentPadding = PaddingValues(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(MeasureTool.entries) { tool ->
-                ToolGridChip(
-                    icon = Icons.Default.SquareFoot,
-                    label = tool.label,
-                    selected = state.activeTool == ActiveTool.Measure(tool),
-                    tag = "measure_tool_${tool.commandName.lowercase()}",
-                    onClick = { onSelectMeasure(tool) }
-                )
+            items(orderedPrefs, key = { it.toolId }) { pref ->
+                val tool = MeasureTool.entries.firstOrNull { "MEAS:${it.commandName}" == pref.toolId }
+                if (tool != null) {
+                    ToolGridChip(
+                        icon = Icons.Default.SquareFoot,
+                        label = pref.effectiveLabel,
+                        selected = state.activeTool == ActiveTool.Measure(tool),
+                        tag = "measure_tool_${tool.commandName.lowercase()}",
+                        onClick = { onSelectMeasure(tool) }
+                    )
+                }
             }
             if (state.measurement != null) {
                 item {
@@ -416,6 +445,14 @@ fun ToolGridChip(
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+fun toolIconForId(toolId: String): ImageVector {
+    DrawTool.entries.firstOrNull { "DRAW:${it.commandName}" == toolId }?.let { return drawToolIcon(it) }
+    ModifyTool.entries.firstOrNull { "MOD:${it.commandName}" == toolId }?.let { return modifyToolIcon(it) }
+    if (toolId.startsWith("DIM:")) return Icons.Default.Straighten
+    if (toolId.startsWith("MEAS:")) return Icons.Default.SquareFoot
+    return Icons.Default.Tune
 }
 
 private fun drawToolIcon(tool: DrawTool): ImageVector = when (tool) {

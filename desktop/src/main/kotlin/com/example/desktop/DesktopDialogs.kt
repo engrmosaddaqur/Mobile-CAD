@@ -14,11 +14,15 @@ import com.example.cad.model.CadTextStyle
 import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.model.CustomCommandAlias
+import com.example.cad.model.CustomToolPreference
 import com.example.cad.model.DimArrowStyle
 import com.example.cad.model.DimensionStyle
 import com.example.cad.model.DimensionTextPosition
 import com.example.cad.model.OsnapType
+import com.example.cad.model.ShortcutBinding
 import com.example.cad.model.SnapSettings
+import com.example.cad.model.WorkspaceCustomizationConfig
 import com.example.cad.render.PreviewGeometry
 import java.awt.BorderLayout
 import java.awt.Color
@@ -33,6 +37,8 @@ import java.awt.GridBagLayout
 import java.awt.GridLayout
 import java.awt.Insets
 import java.awt.Point
+import java.awt.event.KeyAdapter
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.io.File
@@ -996,5 +1002,349 @@ object DesktopDialogs {
         dlg.setBounds(screen.x + 24, screen.y + 24, (screen.width * 0.92).toInt(), (screen.height * 0.90).toInt())
         dlg.setLocationRelativeTo(owner)
         dlg.isVisible = true
+    }
+
+    fun showCustomizeWorkspaceDialog(
+        owner: JFrame,
+        current: WorkspaceCustomizationConfig,
+        onSave: (WorkspaceCustomizationConfig) -> Unit
+    ) {
+        val dlg = JDialog(owner, "Customize Workspace (CUI — Tools, Commands, Shortcuts, GPU)", true)
+        dlg.layout = BorderLayout(8, 8)
+        dlg.contentPane.background = DesktopTheme.BG_PANEL
+        var draft = current
+
+        val tabs = JTabbedPane().apply {
+            background = DesktopTheme.BG_PANEL
+            foreground = DesktopTheme.TEXT_PRIMARY
+        }
+
+        // --- TAB 1: TOOLS ---
+        val toolsPanel = JPanel(BorderLayout(6, 6)).apply { DesktopTheme.stylePanel(this) }
+        val qabChk = DesktopTheme.checkBox("Show Quick-Access Pinned Bar", draft.showQuickAccessBar)
+        val catCombo = DesktopTheme.comboBox(arrayOf("DRAW", "MODIFY", "DIMENSION", "MEASURE"), "DRAW")
+        val toolListModel = DefaultListModel<CustomToolPreference>()
+        val toolList = JList(toolListModel).apply {
+            background = DesktopTheme.BG_BASE
+            foreground = DesktopTheme.TEXT_PRIMARY
+            cellRenderer = ListCellRenderer { _, value, _, isSelected, _ ->
+                val badge = buildString {
+                    append(if (value.visible) "[ON]  " else "[OFF] ")
+                    append(value.effectiveLabel)
+                    append("  (${value.commandTrigger})")
+                    if (value.pinnedQuickAccess) append("  ★Pinned")
+                }
+                JLabel(badge).apply {
+                    isOpaque = true
+                    background = if (isSelected) Color(0x00, 0x5B, 0x6E) else DesktopTheme.BG_BASE
+                    foreground = if (value.visible) DesktopTheme.TEXT_PRIMARY else DesktopTheme.TEXT_MUTED
+                    border = BorderFactory.createEmptyBorder(4, 8, 4, 8)
+                }
+            }
+        }
+        fun reloadToolList() {
+            val cat = catCombo.selectedItem as? String ?: "DRAW"
+            toolListModel.clear()
+            draft.toolPrefs.filter { it.category == cat }.sortedBy { it.sortOrder }.forEach { toolListModel.addElement(it) }
+        }
+        reloadToolList()
+        catCombo.addActionListener { reloadToolList() }
+
+        val toolHeader = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4)).apply {
+            DesktopTheme.stylePanel(this)
+            add(qabChk)
+            add(DesktopTheme.label("Category:"))
+            add(catCombo)
+        }
+        val toolBtns = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4)).apply {
+            DesktopTheme.stylePanel(this)
+            add(DesktopTheme.button("Toggle Visible").apply {
+                addActionListener {
+                    val sel = toolList.selectedValue ?: return@addActionListener
+                    draft = draft.copy(toolPrefs = draft.toolPrefs.map { if (it.toolId == sel.toolId) it.copy(visible = !it.visible) else it })
+                    reloadToolList()
+                }
+            })
+            add(DesktopTheme.button("Toggle Pin ★").apply {
+                addActionListener {
+                    val sel = toolList.selectedValue ?: return@addActionListener
+                    draft = draft.copy(toolPrefs = draft.toolPrefs.map { if (it.toolId == sel.toolId) it.copy(pinnedQuickAccess = !it.pinnedQuickAccess) else it })
+                    reloadToolList()
+                }
+            })
+            add(DesktopTheme.button("Rename Label").apply {
+                addActionListener {
+                    val sel = toolList.selectedValue ?: return@addActionListener
+                    val nextLbl = JOptionPane.showInputDialog(dlg, "Custom label for ${sel.defaultLabel} (blank to reset):", sel.effectiveLabel)
+                    if (nextLbl != null) {
+                        val clean = nextLbl.trim().takeUnless { it.isBlank() || it == sel.defaultLabel }
+                        draft = draft.copy(toolPrefs = draft.toolPrefs.map { if (it.toolId == sel.toolId) it.copy(customLabel = clean) else it })
+                        reloadToolList()
+                    }
+                }
+            })
+            add(DesktopTheme.button("Move Up").apply {
+                addActionListener {
+                    val idx = toolList.selectedIndex
+                    if (idx > 0) {
+                        val a = toolListModel.get(idx)
+                        val b = toolListModel.get(idx - 1)
+                        draft = draft.copy(toolPrefs = draft.toolPrefs.map {
+                            when (it.toolId) {
+                                a.toolId -> it.copy(sortOrder = b.sortOrder)
+                                b.toolId -> it.copy(sortOrder = a.sortOrder)
+                                else -> it
+                            }
+                        })
+                        reloadToolList()
+                        toolList.selectedIndex = idx - 1
+                    }
+                }
+            })
+            add(DesktopTheme.button("Move Down").apply {
+                addActionListener {
+                    val idx = toolList.selectedIndex
+                    if (idx in 0 until toolListModel.size() - 1) {
+                        val a = toolListModel.get(idx)
+                        val b = toolListModel.get(idx + 1)
+                        draft = draft.copy(toolPrefs = draft.toolPrefs.map {
+                            when (it.toolId) {
+                                a.toolId -> it.copy(sortOrder = b.sortOrder)
+                                b.toolId -> it.copy(sortOrder = a.sortOrder)
+                                else -> it
+                            }
+                        })
+                        reloadToolList()
+                        toolList.selectedIndex = idx + 1
+                    }
+                }
+            })
+        }
+        toolsPanel.add(toolHeader, BorderLayout.NORTH)
+        toolsPanel.add(JScrollPane(toolList), BorderLayout.CENTER)
+        toolsPanel.add(toolBtns, BorderLayout.SOUTH)
+
+        // --- TAB 2: COMMANDS & MACROS ---
+        val cmdsPanel = JPanel(BorderLayout(6, 6)).apply { DesktopTheme.stylePanel(this) }
+        val aliasModel = DefaultListModel<CustomCommandAlias>()
+        val aliasList = JList(aliasModel).apply {
+            background = DesktopTheme.BG_BASE
+            foreground = DesktopTheme.TEXT_PRIMARY
+            cellRenderer = ListCellRenderer { _, value, _, isSelected, _ ->
+                val pinMark = if (value.pinnedQuickAccess) "★ " else ""
+                JLabel("$pinMark${value.alias}  =>  ${value.targetCommand}   (${value.description})").apply {
+                    isOpaque = true
+                    background = if (isSelected) Color(0x00, 0x5B, 0x6E) else DesktopTheme.BG_BASE
+                    foreground = DesktopTheme.TEXT_PRIMARY
+                    border = BorderFactory.createEmptyBorder(4, 8, 4, 8)
+                }
+            }
+        }
+        fun reloadAliases() {
+            aliasModel.clear()
+            draft.customAliases.forEach { aliasModel.addElement(it) }
+        }
+        reloadAliases()
+        val newAliasField = DesktopTheme.textField("", 8)
+        val newMacroField = DesktopTheme.textField("", 20)
+        val newDescField = DesktopTheme.textField("", 14)
+        val aliasForm = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4)).apply {
+            DesktopTheme.stylePanel(this)
+            add(DesktopTheme.label("Alias:"))
+            add(newAliasField)
+            add(DesktopTheme.label("Macro (; separated):"))
+            add(newMacroField)
+            add(DesktopTheme.label("Desc:"))
+            add(newDescField)
+            add(DesktopTheme.button("Add / Update", accent = true).apply {
+                addActionListener {
+                    val al = newAliasField.text.trim().uppercase().replace(" ", "")
+                    val mac = newMacroField.text.trim()
+                    if (al.isNotEmpty() && mac.isNotEmpty()) {
+                        val item = CustomCommandAlias(al, mac, newDescField.text.trim(), pinnedQuickAccess = true)
+                        draft = draft.copy(customAliases = draft.customAliases.filterNot { it.alias.equals(al, true) } + item)
+                        newAliasField.text = ""
+                        newMacroField.text = ""
+                        newDescField.text = ""
+                        reloadAliases()
+                    }
+                }
+            })
+            add(DesktopTheme.button("Toggle Pin").apply {
+                addActionListener {
+                    val sel = aliasList.selectedValue ?: return@addActionListener
+                    draft = draft.copy(customAliases = draft.customAliases.map { if (it.alias == sel.alias) it.copy(pinnedQuickAccess = !it.pinnedQuickAccess) else it })
+                    reloadAliases()
+                }
+            })
+            add(DesktopTheme.button("Delete").apply {
+                addActionListener {
+                    val sel = aliasList.selectedValue ?: return@addActionListener
+                    draft = draft.copy(customAliases = draft.customAliases.filterNot { it.alias == sel.alias })
+                    reloadAliases()
+                }
+            })
+        }
+        cmdsPanel.add(DesktopTheme.label("Chain tools/coordinates with ';', e.g. REC;0,0;50,50;ZE", muted = true), BorderLayout.NORTH)
+        cmdsPanel.add(JScrollPane(aliasList), BorderLayout.CENTER)
+        cmdsPanel.add(aliasForm, BorderLayout.SOUTH)
+
+        // --- TAB 3: SHORTCUTS ---
+        val keysPanel = JPanel(BorderLayout(6, 6)).apply { DesktopTheme.stylePanel(this) }
+        val keyModel = DefaultListModel<ShortcutBinding>()
+        val keyList = JList(keyModel).apply {
+            background = DesktopTheme.BG_BASE
+            foreground = DesktopTheme.TEXT_PRIMARY
+            cellRenderer = ListCellRenderer { _, value, _, isSelected, _ ->
+                JLabel("${value.label}   [${value.displayCombo()}]   (${value.actionId})").apply {
+                    isOpaque = true
+                    background = if (isSelected) Color(0x00, 0x5B, 0x6E) else DesktopTheme.BG_BASE
+                    foreground = if (value.keyCodeName.isBlank()) DesktopTheme.TEXT_MUTED else DesktopTheme.ACCENT_CYAN
+                    border = BorderFactory.createEmptyBorder(4, 8, 4, 8)
+                }
+            }
+        }
+        fun reloadKeys() {
+            keyModel.clear()
+            draft.shortcuts.forEach { keyModel.addElement(it) }
+        }
+        reloadKeys()
+        val captureBox = DesktopTheme.textField("Select action & press key combo here...", 24).apply {
+            isEditable = false
+            addKeyListener(object : KeyAdapter() {
+                override fun keyPressed(e: KeyEvent) {
+                    val sel = keyList.selectedValue ?: return
+                    val canonical = desktopKeyCodeToName(e.keyCode) ?: return
+                    e.consume()
+                    val updated = sel.copy(
+                        keyCodeName = canonical,
+                        ctrl = e.isControlDown,
+                        shift = e.isShiftDown,
+                        alt = e.isAltDown
+                    )
+                    draft = draft.copy(shortcuts = draft.shortcuts.map { existing ->
+                        when {
+                            existing.actionId == updated.actionId -> updated
+                            existing.matches(updated.keyCodeName, updated.ctrl, updated.shift, updated.alt) ->
+                                existing.copy(keyCodeName = "", ctrl = false, shift = false, alt = false)
+                            else -> existing
+                        }
+                    })
+                    text = "Bound ${sel.label} -> ${updated.displayCombo()}"
+                    val idx = keyList.selectedIndex
+                    reloadKeys()
+                    keyList.selectedIndex = idx
+                }
+            })
+        }
+        val keysBottom = JPanel(FlowLayout(FlowLayout.LEFT, 8, 4)).apply {
+            DesktopTheme.stylePanel(this)
+            add(DesktopTheme.label("Rebind:"))
+            add(captureBox)
+            add(DesktopTheme.button("Unbind").apply {
+                addActionListener {
+                    val sel = keyList.selectedValue ?: return@addActionListener
+                    draft = draft.copy(shortcuts = draft.shortcuts.map {
+                        if (it.actionId == sel.actionId) it.copy(keyCodeName = "", ctrl = false, shift = false, alt = false) else it
+                    })
+                    reloadKeys()
+                }
+            })
+        }
+        keysPanel.add(JScrollPane(keyList), BorderLayout.CENTER)
+        keysPanel.add(keysBottom, BorderLayout.SOUTH)
+
+        // --- TAB 4: HARDWARE & INPUT ---
+        val hw = draft.hardwareAccel
+        val tg = draft.touchGestures
+        val gpuChk = DesktopTheme.checkBox("Hardware-Accelerated Pipeline (Direct3D / OpenGL VRAM hints)", hw.gpuAcceleratedCanvas)
+        val cacheChk = DesktopTheme.checkBox("Volatile Base-Scene Bitmap Frame Caching", hw.gpuFrameCaching)
+        val aaChk = DesktopTheme.checkBox("Anti-Aliasing (Smooth Curves, Arcs & Text)", hw.antiAliasingEnabled)
+        val lodChk = DesktopTheme.checkBox("Auto-LOD Simplification on Dense Drawings", hw.autoLodOptimization)
+        val hudChk = DesktopTheme.checkBox("Show Live FPS & Frame-Time HUD on Canvas", hw.showPerformanceHud)
+        val lodSpin = JSpinner(SpinnerNumberModel(hw.lodThresholdEntities, 250, 10000, 250))
+        val zoomSlider = JSlider(4, 25, (tg.pinchZoomSensitivity * 10f).toInt().coerceIn(4, 25))
+        val panSlider = JSlider(4, 25, (tg.panSensitivity * 10f).toInt().coerceIn(4, 25))
+        val hwPanel = JPanel(GridLayout(0, 1, 6, 6)).apply {
+            DesktopTheme.stylePanel(this)
+            border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
+            add(gpuChk); add(cacheChk); add(aaChk); add(lodChk); add(hudChk)
+            val rowLod = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+                DesktopTheme.stylePanel(this)
+                add(DesktopTheme.label("LOD Threshold Entities:"))
+                add(lodSpin)
+            }
+            add(rowLod)
+            add(DesktopTheme.label("Scroll Zoom Sensitivity (0.4x - 2.5x):"))
+            add(zoomSlider)
+            add(DesktopTheme.label("Pan Sensitivity (0.4x - 2.5x):"))
+            add(panSlider)
+        }
+
+        tabs.addTab("Tools & Ribbon", toolsPanel)
+        tabs.addTab("Commands & Macros", cmdsPanel)
+        tabs.addTab("Keyboard Shortcuts", keysPanel)
+        tabs.addTab("Hardware & Input", hwPanel)
+
+        val footer = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 6)).apply {
+            DesktopTheme.stylePanel(this)
+            add(DesktopTheme.button("Reset All Defaults").apply {
+                addActionListener {
+                    draft = WorkspaceCustomizationConfig()
+                    qabChk.isSelected = draft.showQuickAccessBar
+                    reloadToolList(); reloadAliases(); reloadKeys()
+                    gpuChk.isSelected = draft.hardwareAccel.gpuAcceleratedCanvas
+                    cacheChk.isSelected = draft.hardwareAccel.gpuFrameCaching
+                    aaChk.isSelected = draft.hardwareAccel.antiAliasingEnabled
+                    lodChk.isSelected = draft.hardwareAccel.autoLodOptimization
+                    hudChk.isSelected = draft.hardwareAccel.showPerformanceHud
+                    lodSpin.value = draft.hardwareAccel.lodThresholdEntities
+                    zoomSlider.value = (draft.touchGestures.pinchZoomSensitivity * 10f).toInt()
+                    panSlider.value = (draft.touchGestures.panSensitivity * 10f).toInt()
+                }
+            })
+            add(DesktopTheme.button("Apply & Save", accent = true).apply {
+                addActionListener {
+                    val finalCfg = draft.copy(
+                        showQuickAccessBar = qabChk.isSelected,
+                        hardwareAccel = draft.hardwareAccel.copy(
+                            gpuAcceleratedCanvas = gpuChk.isSelected,
+                            gpuFrameCaching = cacheChk.isSelected,
+                            antiAliasingEnabled = aaChk.isSelected,
+                            autoLodOptimization = lodChk.isSelected,
+                            lodThresholdEntities = (lodSpin.value as? Int) ?: 1500,
+                            showPerformanceHud = hudChk.isSelected
+                        ),
+                        touchGestures = draft.touchGestures.copy(
+                            pinchZoomSensitivity = zoomSlider.value / 10f,
+                            panSensitivity = panSlider.value / 10f
+                        )
+                    )
+                    onSave(finalCfg)
+                    dlg.dispose()
+                }
+            })
+            add(DesktopTheme.button("Cancel").apply { addActionListener { dlg.dispose() } })
+        }
+
+        dlg.add(tabs, BorderLayout.CENTER)
+        dlg.add(footer, BorderLayout.SOUTH)
+        dlg.setSize(760, 560)
+        dlg.setLocationRelativeTo(owner)
+        dlg.isVisible = true
+    }
+
+    internal fun desktopKeyCodeToName(keyCode: Int): String? = when (keyCode) {
+        in KeyEvent.VK_A..KeyEvent.VK_Z -> ('A' + (keyCode - KeyEvent.VK_A)).toString()
+        in KeyEvent.VK_0..KeyEvent.VK_9 -> ('0' + (keyCode - KeyEvent.VK_0)).toString()
+        in KeyEvent.VK_F1..KeyEvent.VK_F12 -> "F${1 + (keyCode - KeyEvent.VK_F1)}"
+        KeyEvent.VK_ESCAPE -> "ESC"
+        KeyEvent.VK_ENTER -> "ENTER"
+        KeyEvent.VK_SPACE -> "SPACE"
+        KeyEvent.VK_DELETE, KeyEvent.VK_BACK_SPACE -> "DEL"
+        KeyEvent.VK_TAB -> "TAB"
+        KeyEvent.VK_PLUS, KeyEvent.VK_EQUALS, KeyEvent.VK_ADD -> "PLUS"
+        KeyEvent.VK_MINUS, KeyEvent.VK_SUBTRACT -> "MINUS"
+        else -> null
     }
 }

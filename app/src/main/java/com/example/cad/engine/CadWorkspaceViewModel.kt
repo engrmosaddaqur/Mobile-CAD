@@ -27,7 +27,12 @@ import com.example.cad.model.DimensionStyle
 import com.example.cad.model.DimensionType
 import com.example.cad.model.OsnapType
 import com.example.cad.model.SnapSettings
+import com.example.cad.model.ThreeFingerTapAction
+import com.example.cad.model.TouchDoubleTapAction
+import com.example.cad.model.TouchLongPressAction
+import com.example.cad.model.TwoFingerTapAction
 import com.example.cad.model.Vec2
+import com.example.cad.model.WorkspaceCustomizationConfig
 import com.example.cad.render.PreviewGeometry
 import com.example.cad.render.ViewportState
 import com.example.data.CadDatabase
@@ -81,6 +86,9 @@ data class CadWorkspaceUiState(
     val showPlotPreview: Boolean = false,
     val pendingTextInsertAt: Vec2? = null,
     val pendingOpenDialog: String? = null,
+    val showCanvasContextMenu: Boolean = false,
+    val lastCommandInput: String = "LINE",
+    val customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig(),
     val spatialIndex: CadSpatialIndex? = null
 ) {
     val selectedEntities: List<CadEntity>
@@ -123,6 +131,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 flow.value = prefs
                 _uiState.update { state ->
                     state.copy(
+                        customization = prefs.customization,
                         snapSettings = state.snapSettings.copy(
                             gridSpacing = prefs.gridSpacing,
                             gridXSpacing = prefs.gridSpacing,
@@ -289,14 +298,23 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
 
     fun onPinchOrPan(panDelta: Offset, zoomFactor: Float, centroid: Offset) {
         _uiState.update { state ->
+            val touch = state.customization.touchGestures
             var vp = state.viewport
             if (kotlin.math.abs(zoomFactor - 1f) > 0.001f) {
-                vp = vp.zoomAtScreenPoint(zoomFactor.toDouble(), centroid)
+                val adjFactor = 1.0 + (zoomFactor - 1.0) * touch.pinchZoomSensitivity.toDouble()
+                vp = vp.zoomAtScreenPoint(adjFactor.coerceIn(0.4, 2.5), centroid)
             }
             if (panDelta != Offset.Zero) {
-                vp = vp.panByScreenDelta(panDelta)
+                vp = vp.panByScreenDelta(panDelta * touch.panSensitivity)
             }
             state.copy(viewport = vp)
+        }
+    }
+
+    fun panRawDelta(panDelta: Offset) {
+        if (panDelta == Offset.Zero) return
+        _uiState.update { state ->
+            state.copy(viewport = state.viewport.panByScreenDelta(panDelta))
         }
     }
 
@@ -446,8 +464,9 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                     }
                 }
             }
-            // Otherwise start Window/Crossing rectangle selection
-            _uiState.update { it.copy(rectSelectionDrag = raw to raw) }
+            if (!state.customization.touchGestures.oneFingerPanInSelectMode) {
+                _uiState.update { it.copy(rectSelectionDrag = raw to raw) }
+            }
         } else if (state.activeTool is ActiveTool.ZoomWindow || state.activeTool is ActiveTool.RectSelect) {
             _uiState.update { it.copy(rectSelectionDrag = raw to raw) }
         }
@@ -456,7 +475,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun onSingleFingerDrag(screenPos: Offset, delta: Offset) {
         val state = _uiState.value
         if (state.activeTool is ActiveTool.Pan) {
-            _uiState.update { it.copy(viewport = it.viewport.panByScreenDelta(delta)) }
+            _uiState.update { it.copy(viewport = it.viewport.panByScreenDelta(delta * state.customization.touchGestures.panSensitivity)) }
             return
         }
         val raw = state.viewport.screenToWorld(screenPos)
@@ -468,6 +487,10 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             }
             val synced = GeometryOperations.updateAssociativeDimensions(updated)
             _uiState.update { it.copy(document = it.document.copy(entities = synced, isDirty = true), cursorWorld = snap.point, snapResult = snap) }
+            return
+        }
+        if (state.activeTool is ActiveTool.Select && state.customization.touchGestures.oneFingerPanInSelectMode) {
+            _uiState.update { it.copy(viewport = it.viewport.panByScreenDelta(delta * state.customization.touchGestures.panSensitivity)) }
             return
         }
         val rect = state.rectSelectionDrag
@@ -536,92 +559,37 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             executeImmediateModify(tool.tool)
             return
         }
+        val remembered = when (tool) {
+            is ActiveTool.Draw -> tool.tool.commandName
+            is ActiveTool.Modify -> tool.tool.commandName
+            is ActiveTool.Dimension -> tool.type.commandName
+            is ActiveTool.Measure -> tool.tool.commandName
+            else -> null
+        }
         _uiState.update {
             it.copy(
                 activeTool = tool,
                 session = ToolSession(),
                 rectSelectionDrag = null,
+                lastCommandInput = remembered ?: it.lastCommandInput,
                 commandPrompt = "${tool.displayName}: Tap canvas or enter coordinates"
             )
         }
     }
 
-    private fun executeImmediateModify(tool: ModifyTool) {
-        val state = _uiState.value
-        val doc = state.document
-        val lockedLayers = doc.layers.filter { it.isLocked }.map { it.name }.toSet()
-        val selected = doc.entities.filter { it.isSelected && it.layerName !in lockedLayers }
-
-        when (tool) {
-            ModifyTool.UNDO -> undo()
-            ModifyTool.REDO -> redo()
-            ModifyTool.ERASE, ModifyTool.DELETE -> {
-                if (selected.isEmpty()) {
-                    _uiState.update { it.copy(activeTool = ActiveTool.Modify(tool), session = ToolSession(), commandPrompt = "${tool.commandName}: Tap entity to delete") }
-                } else {
-                    pushUndoSnapshot(doc, "Erase (${selected.size})")
-                    val selIds = selected.map { it.id }.toSet()
-                    val remaining = doc.entities.filterNot { it.id in selIds }
-                    commitDocChange(doc.copy(entities = remaining, isDirty = true), "Deleted ${selIds.size} entity(ies)")
-                }
-            }
-            ModifyTool.EXPLODE -> {
-                if (selected.isEmpty()) {
-                    _uiState.update { it.copy(commandPrompt = "EXPLODE: Select polylines, blocks, or dimensions first") }
-                    return
-                }
-                pushUndoSnapshot(doc, "Explode (${selected.size})")
-                val selIds = selected.map { it.id }.toSet()
-                val next = doc.entities.flatMap { e ->
-                    if (e.id in selIds) GeometryOperations.explode(e, doc.blocks) else listOf(e)
-                }
-                commitDocChange(doc.copy(entities = next, isDirty = true), "Exploded ${selIds.size} object(s)")
-            }
-            ModifyTool.JOIN -> {
-                if (selected.size < 2) {
-                    _uiState.update { it.copy(commandPrompt = "JOIN: Select 2 or more connected lines/polylines") }
-                    return
-                }
-                val joined = GeometryOperations.joinEntities(selected)
-                if (joined == null) {
-                    _uiState.update { it.copy(commandPrompt = "JOIN: Could not join selected geometry") }
-                    return
-                }
-                pushUndoSnapshot(doc, "Join (${selected.size})")
-                val selIds = selected.map { it.id }.toSet()
-                val next = doc.entities.filterNot { it.id in selIds } + joined
-                commitDocChange(doc.copy(entities = next, isDirty = true), "Joined ${selected.size} entities into Polyline")
-            }
-            else -> Unit
-        }
-    }
-
-    fun finishActiveTool(closeShape: Boolean = false) {
-        val state = _uiState.value
-        val tool = state.activeTool
-        val pts = state.session.collectedPoints
-        if (tool is ActiveTool.Draw) {
-            when (tool.tool) {
-                DrawTool.POLYLINE -> if (pts.size >= 2) {
-                    pushUndoSnapshot(state.document, "Polyline")
-                    val poly = CadPolyline(layerName = state.document.currentLayerName, points = pts, isClosed = closeShape)
-                    commitDocChange(state.document.copy(entities = state.document.entities + poly, isDirty = true), "PLINE committed (${pts.size} vertices)")
-                }
-                DrawTool.SPLINE -> if (pts.size >= 2) {
-                    pushUndoSnapshot(state.document, "Spline")
-                    val spline = CadSpline(layerName = state.document.currentLayerName, controlPoints = pts, isClosed = closeShape)
-                    commitDocChange(state.document.copy(entities = state.document.entities + spline, isDirty = true), "SPLINE committed (${pts.size} control points)")
-                }
-                else -> Unit
-            }
-        }
-        _uiState.update { it.copy(session = ToolSession(), activeTool = ActiveTool.Select, commandPrompt = "Ready") }
-    }
-
     fun submitCommandInput(raw: String) {
+        val steps = CommandProcessor.expandMacroSteps(raw, _uiState.value.customization)
+        if (raw.trim().isNotEmpty()) {
+            appendHistory("> $raw", isCommand = true)
+        }
+        for (step in steps) {
+            executeSingleCommandStep(step)
+        }
+    }
+
+    private fun executeSingleCommandStep(raw: String) {
         val state = _uiState.value
         val parsed = CommandProcessor.parse(raw, state.session.collectedPoints.lastOrNull())
-        appendHistory("> $raw", isCommand = true)
 
         when (parsed) {
             is ParsedCliInput.SwitchTool -> {
@@ -672,9 +640,234 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             }
             is ParsedCliInput.UndoCommand -> undo(parsed.steps)
             is ParsedCliInput.RedoCommand -> redo(parsed.steps)
-            is ParsedCliInput.Help -> appendHistory("Commands: LINE(L), PLINE(PL), REC, CIRCLE(C), ARC(A), ELLIPSE, SPLINE, TEXT(T), MOVE(M), COPY(CO), ROTATE(RO), MIRROR(MI), OFFSET(O), TRIM(TR), EXTEND(EX), FILLET(F), CHAMFER(CHA), SCALE(SC), ARRAY(AR), UNDO(U), REDO, STYLE(ST), DIMSTYLE(DST), UNITS(UN), DSETTINGS(DS), LAYERS, PREVIEW(PRE), FULLSCREEN(FS), DIST(DI), AREA, ID, ZE, ZP, PAN, SAVE. Coords: x,y | @dx,dy | @dist<ang")
+            is ParsedCliInput.Help -> appendHistory("Commands: LINE(L), PLINE(PL), REC, CIRCLE(C), ARC(A), ELLIPSE, SPLINE, TEXT(T), MOVE(M), COPY(CO), ROTATE(RO), MIRROR(MI), OFFSET(O), TRIM(TR), EXTEND(EX), FILLET(F), CHAMFER(CHA), SCALE(SC), ARRAY(AR), UNDO(U), REDO, STYLE(ST), DIMSTYLE(DST), UNITS(UN), DSETTINGS(DS), LAYERS, PREVIEW(PRE), FULLSCREEN(FS), CUI(CUSTOMIZE), DIST(DI), AREA, ID, ZE, ZP, PAN, SAVE. Coords: x,y | @dx,dy | @dist<ang")
             is ParsedCliInput.Unknown -> appendHistory("Unknown command '${parsed.raw}'. Type HELP for list.", isError = true)
         }
+    }
+
+    fun finishActiveTool(closeShape: Boolean = false) {
+        val state = _uiState.value
+        val doc = state.document
+        val pts = state.session.collectedPoints
+        when (val active = state.activeTool) {
+            is ActiveTool.Draw -> when (active.tool) {
+                DrawTool.POLYLINE -> if (pts.size >= 2) {
+                    val closed = closeShape && pts.size >= 3
+                    pushUndoSnapshot(doc, if (closed) "Close Polyline" else "Finish Polyline")
+                    val poly = CadPolyline(layerName = doc.currentLayerName, points = pts, isClosed = closed)
+                    _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession()) }
+                    commitDocChange(
+                        doc.copy(entities = doc.entities + poly, isDirty = true),
+                        if (closed) "Closed Polyline created (${pts.size} vertices)" else "Polyline created (${pts.size} vertices)"
+                    )
+                    return
+                }
+                DrawTool.SPLINE -> if (pts.size >= 3) {
+                    pushUndoSnapshot(doc, "Finish Spline")
+                    val spline = CadSpline(layerName = doc.currentLayerName, controlPoints = pts)
+                    _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession()) }
+                    commitDocChange(
+                        doc.copy(entities = doc.entities + spline, isDirty = true),
+                        "Spline created (${pts.size} control points)"
+                    )
+                    return
+                }
+                else -> Unit
+            }
+            else -> Unit
+        }
+        _uiState.update {
+            it.copy(
+                activeTool = ActiveTool.Select,
+                session = ToolSession(),
+                rectSelectionDrag = null,
+                commandPrompt = "Ready"
+            )
+        }
+    }
+
+    private fun executeImmediateModify(tool: ModifyTool) {
+        val state = _uiState.value
+        val doc = state.document
+        val lockedLayers = doc.layers.filter { it.isLocked }.map { it.name }.toSet()
+        val selected = doc.entities.filter { it.isSelected && it.layerName !in lockedLayers }
+
+        when (tool) {
+            ModifyTool.UNDO -> undo()
+            ModifyTool.REDO -> redo()
+            ModifyTool.ERASE, ModifyTool.DELETE -> {
+                if (selected.isEmpty()) {
+                    _uiState.update { it.copy(activeTool = ActiveTool.Modify(tool), commandPrompt = "${tool.commandName}: Select entity to erase") }
+                    return
+                }
+                pushUndoSnapshot(doc, "Erase ${selected.size} object(s)")
+                val eraseIds = selected.map { it.id }.toSet()
+                val remaining = doc.entities.filterNot { it.id in eraseIds }
+                _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession()) }
+                commitDocChange(doc.copy(entities = remaining, isDirty = true), "Erased ${eraseIds.size} object(s)")
+            }
+            ModifyTool.EXPLODE -> {
+                if (selected.isEmpty()) {
+                    appendHistory("EXPLODE: Select objects first.", isError = true)
+                    return
+                }
+                pushUndoSnapshot(doc, "Explode ${selected.size} object(s)")
+                val out = mutableListOf<CadEntity>()
+                var changed = false
+                for (e in doc.entities) {
+                    if (e.isSelected && e.layerName !in lockedLayers) {
+                        val parts = GeometryOperations.explode(e, doc.blocks)
+                        if (parts.isNotEmpty()) {
+                            out.addAll(parts)
+                            changed = true
+                        } else {
+                            out.add(e)
+                        }
+                    } else {
+                        out.add(e)
+                    }
+                }
+                if (changed) {
+                    commitDocChange(doc.copy(entities = out, isDirty = true), "Exploded selected entities")
+                } else {
+                    appendHistory("EXPLODE: Selected objects cannot be exploded further.")
+                }
+            }
+            ModifyTool.JOIN -> {
+                if (selected.size < 2) {
+                    appendHistory("JOIN: Select at least 2 touching segments.", isError = true)
+                    return
+                }
+                val joined = GeometryOperations.joinEntities(selected)
+                if (joined == null) {
+                    appendHistory("JOIN: Selected entities do not form a continuous polyline.", isError = true)
+                    return
+                }
+                pushUndoSnapshot(doc, "Join ${selected.size} entities")
+                val joinIds = selected.map { it.id }.toSet()
+                val nextEntities = doc.entities.filterNot { it.id in joinIds } + joined
+                commitDocChange(doc.copy(entities = nextEntities, isDirty = true), "Joined ${selected.size} objects into polyline")
+            }
+            else -> Unit
+        }
+    }
+
+    fun updateCustomization(config: WorkspaceCustomizationConfig) {
+        _uiState.update { it.copy(customization = config) }
+        viewModelScope.launch {
+            prefsRepo.updateCustomization(config)
+        }
+    }
+
+    fun resetCustomizationToDefaults() {
+        updateCustomization(WorkspaceCustomizationConfig())
+        _uiState.update { it.copy(statusBannerMessage = "Workspace tools, shortcuts & gestures reset to defaults") }
+    }
+
+    fun executeToolByTrigger(triggerOrMacro: String) {
+        submitCommandInput(triggerOrMacro)
+    }
+
+    fun repeatLastCommand() {
+        val last = _uiState.value.lastCommandInput.ifBlank { "LINE" }
+        submitCommandInput(last)
+    }
+
+    fun dismissCanvasContextMenu() {
+        _uiState.update { it.copy(showCanvasContextMenu = false) }
+    }
+
+    fun handleDoubleTap() {
+        when (_uiState.value.customization.touchGestures.doubleTapAction) {
+            TouchDoubleTapAction.ZOOM_EXTENTS -> zoomExtents()
+            TouchDoubleTapAction.FINISH_TOOL -> finishActiveTool(closeShape = false)
+            TouchDoubleTapAction.REPEAT_LAST_CMD -> repeatLastCommand()
+            TouchDoubleTapAction.TOGGLE_PAN -> {
+                val next = if (_uiState.value.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
+                selectTool(next)
+            }
+            TouchDoubleTapAction.OPEN_PROPERTIES -> _uiState.update { it.copy(activePanelTab = WorkspacePanelTab.PROPERTIES) }
+            TouchDoubleTapAction.NONE -> Unit
+        }
+    }
+
+    fun handleLongPress() {
+        when (_uiState.value.customization.touchGestures.longPressAction) {
+            TouchLongPressAction.CONTEXT_MENU -> _uiState.update { it.copy(showCanvasContextMenu = true) }
+            TouchLongPressAction.REPEAT_LAST_CMD -> repeatLastCommand()
+            TouchLongPressAction.FINISH_TOOL -> finishActiveTool(closeShape = false)
+            TouchLongPressAction.CANCEL_TOOL -> {
+                _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession(), rectSelectionDrag = null, commandPrompt = "Cancelled") }
+            }
+            TouchLongPressAction.ZOOM_EXTENTS -> zoomExtents()
+            TouchLongPressAction.NONE -> Unit
+        }
+    }
+
+    fun handleTwoFingerTap() {
+        when (_uiState.value.customization.touchGestures.twoFingerTapAction) {
+            TwoFingerTapAction.UNDO -> undo()
+            TwoFingerTapAction.ZOOM_EXTENTS -> zoomExtents()
+            TwoFingerTapAction.TOGGLE_OSNAP -> toggleOsnap()
+            TwoFingerTapAction.FINISH_TOOL -> finishActiveTool(closeShape = false)
+            TwoFingerTapAction.NONE -> Unit
+        }
+    }
+
+    fun handleThreeFingerTap() {
+        when (_uiState.value.customization.touchGestures.threeFingerTapAction) {
+            ThreeFingerTapAction.REDO -> redo()
+            ThreeFingerTapAction.FULL_SCREEN -> toggleFullScreen()
+            ThreeFingerTapAction.PLOT_PREVIEW -> setPlotPreview(true)
+            ThreeFingerTapAction.NONE -> Unit
+        }
+    }
+
+    fun executeShortcutAction(actionId: String): Boolean {
+        when (actionId) {
+            "act:UNDO" -> undo()
+            "act:REDO" -> redo()
+            "act:SAVE" -> saveDrawing()
+            "act:SELECT_ALL" -> selectAll()
+            "act:DESELECT" -> deselectAll()
+            "act:ERASE" -> executeImmediateModify(ModifyTool.ERASE)
+            "act:CANCEL" -> {
+                if (_uiState.value.showPlotPreview) setPlotPreview(false)
+                else if (_uiState.value.isFullScreen) setFullScreen(false)
+                else {
+                    _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession(), rectSelectionDrag = null, commandPrompt = "Ready") }
+                    deselectAll()
+                }
+            }
+            "act:FINISH" -> finishActiveTool(closeShape = false)
+            "act:REPEAT_LAST" -> repeatLastCommand()
+            "act:OSNAP" -> toggleOsnap()
+            "act:GRID" -> toggleGrid()
+            "act:ORTHO" -> toggleOrtho()
+            "act:GRIDSNAP" -> toggleGridSnap()
+            "act:POLAR" -> togglePolar()
+            "act:FULLSCREEN" -> toggleFullScreen()
+            "act:PLOT_PREVIEW" -> setPlotPreview(true)
+            "act:ZOOM_EXTENTS" -> zoomExtents()
+            "dlg:LAYERS" -> _uiState.update { it.copy(pendingOpenDialog = "LAYER") }
+            "dlg:DSETTINGS" -> _uiState.update { it.copy(pendingOpenDialog = "DSETTINGS") }
+            "dlg:TEXTSTYLE" -> _uiState.update { it.copy(pendingOpenDialog = "TEXTSTYLE") }
+            "dlg:DIMSTYLE" -> _uiState.update { it.copy(pendingOpenDialog = "DIMSTYLE") }
+            "dlg:UNITS" -> _uiState.update { it.copy(pendingOpenDialog = "UNITS") }
+            "dlg:CUSTOMIZE" -> _uiState.update { it.copy(pendingOpenDialog = "CUSTOMIZE") }
+            else -> {
+                if (actionId.startsWith("tool:")) {
+                    val trigger = actionId.substringAfterLast(':')
+                    submitCommandInput(trigger)
+                } else if (actionId.startsWith("macro:")) {
+                    val alias = actionId.removePrefix("macro:")
+                    submitCommandInput(alias)
+                } else {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private fun handleScalarInput(value: Double) {

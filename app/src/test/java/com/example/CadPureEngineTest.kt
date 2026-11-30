@@ -23,13 +23,24 @@ import com.example.cad.model.CadTextFont
 import com.example.cad.model.CadTextStyle
 import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
+import com.example.cad.model.CustomCommandAlias
+import com.example.cad.model.CustomToolPreference
 import com.example.cad.model.DimensionType
+import com.example.cad.model.HardwareAccelConfig
 import com.example.cad.model.OsnapType
+import com.example.cad.model.ShortcutBinding
 import com.example.cad.model.SnapSettings
+import com.example.cad.model.TouchDoubleTapAction
+import com.example.cad.model.TouchGestureConfig
+import com.example.cad.model.TouchLongPressAction
+import com.example.cad.model.TwoFingerTapAction
+import com.example.cad.model.ThreeFingerTapAction
 import com.example.cad.model.Vec2
+import com.example.cad.model.WorkspaceCustomizationConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -133,6 +144,11 @@ class CadPureEngineTest {
         assertEquals(ParsedCliInput.OpenDialog("DSETTINGS"), CommandProcessor.parse("DS", null))
         assertEquals(ParsedCliInput.OpenDialog("PREVIEW"), CommandProcessor.parse("PRE", null))
         assertEquals(ParsedCliInput.OpenDialog("FULLSCREEN"), CommandProcessor.parse("FS", null))
+        assertEquals(ParsedCliInput.OpenDialog("CUSTOMIZE"), CommandProcessor.parse("CUI", null))
+        assertEquals(ParsedCliInput.OpenDialog("CUSTOMIZE"), CommandProcessor.parse("CUSTOMIZE", null))
+        assertEquals(ParsedCliInput.OpenDialog("CUSTOMIZE"), CommandProcessor.parse("SHORTCUTS", null))
+        assertEquals(ParsedCliInput.OpenDialog("CUSTOMIZE"), CommandProcessor.parse("GESTURES", null))
+        assertEquals(ParsedCliInput.OpenDialog("CUSTOMIZE"), CommandProcessor.parse("GPU", null))
         assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.TEXT), "TEXT: Tap insertion point to place text"), CommandProcessor.parse("T", null))
 
         val doc0 = CadDocument(name = "Test")
@@ -145,5 +161,85 @@ class CadPureEngineTest {
         assertEquals(1, doc1.entities.size)
         val scaled = GeometryOperations.scale(doc1.entities.first(), Vec2.ZERO, 0.1, newId = false) as CadLine
         assertEquals(5.0, scaled.end.x, 1e-6)
+    }
+
+    @Test
+    fun `workspace customization round trip preserves hardware touch shortcuts tools and macros`() {
+        val customTools = WorkspaceCustomizationConfig.defaultToolPrefs().map { pref ->
+            when (pref.toolId) {
+                "DRAW:LINE" -> pref.copy(customLabel = "Wall Line", pinnedQuickAccess = true, sortOrder = 1)
+                "DRAW:RAY" -> pref.copy(visible = false)
+                "DRAW:CIRCLE" -> pref.copy(sortOrder = 0, pinnedQuickAccess = true)
+                else -> pref
+            }
+        }
+        val customShortcuts = WorkspaceCustomizationConfig.defaultShortcuts().map { s ->
+            if (s.actionId == "act:UNDO") s.copy(keyCodeName = "Q", ctrl = true, shift = true) else s
+        }
+        val cfg = WorkspaceCustomizationConfig(
+            hardwareAccel = HardwareAccelConfig(
+                gpuAcceleratedCanvas = false,
+                gpuFrameCaching = false,
+                antiAliasingEnabled = false,
+                autoLodOptimization = true,
+                lodThresholdEntities = 3000,
+                showPerformanceHud = false
+            ),
+            touchGestures = TouchGestureConfig(
+                pinchZoomSensitivity = 1.6f,
+                panSensitivity = 1.25f,
+                inertialFlingEnabled = false,
+                oneFingerPanInSelectMode = true,
+                touchLoupeEnabled = false,
+                doubleTapAction = TouchDoubleTapAction.FINISH_TOOL,
+                longPressAction = TouchLongPressAction.REPEAT_LAST_CMD,
+                twoFingerTapAction = TwoFingerTapAction.TOGGLE_OSNAP,
+                threeFingerTapAction = ThreeFingerTapAction.FULL_SCREEN
+            ),
+            shortcuts = customShortcuts,
+            toolPrefs = customTools,
+            customAliases = listOf(
+                CustomCommandAlias("BOX50", "REC;0,0;50,50;ZE", "50x50 Box | Zoom", pinnedQuickAccess = true),
+                CustomCommandAlias("WALL", "LINE;0,0;100,0", "Baseline", pinnedQuickAccess = false)
+            ),
+            showQuickAccessBar = false
+        )
+
+        val decoded = WorkspaceCustomizationConfig.decode(cfg.encode())
+        assertEquals(cfg.hardwareAccel, decoded.hardwareAccel)
+        assertEquals(1.6f, decoded.touchGestures.pinchZoomSensitivity, 1e-4f)
+        assertEquals(1.25f, decoded.touchGestures.panSensitivity, 1e-4f)
+        assertFalse(decoded.touchGestures.inertialFlingEnabled)
+        assertTrue(decoded.touchGestures.oneFingerPanInSelectMode)
+        assertFalse(decoded.touchGestures.touchLoupeEnabled)
+        assertEquals(TouchDoubleTapAction.FINISH_TOOL, decoded.touchGestures.doubleTapAction)
+        assertEquals(TouchLongPressAction.REPEAT_LAST_CMD, decoded.touchGestures.longPressAction)
+        assertEquals(TwoFingerTapAction.TOGGLE_OSNAP, decoded.touchGestures.twoFingerTapAction)
+        assertEquals(ThreeFingerTapAction.FULL_SCREEN, decoded.touchGestures.threeFingerTapAction)
+        assertFalse(decoded.showQuickAccessBar)
+
+        val undoShortcut = decoded.findMatchingShortcut("q", ctrl = true, shift = true, alt = false)
+        assertNotNull(undoShortcut)
+        assertEquals("act:UNDO", undoShortcut!!.actionId)
+        assertNull(decoded.findMatchingShortcut("z", ctrl = true, shift = false, alt = false))
+
+        val orderedDraw = decoded.orderedToolsForCategory("DRAW")
+        assertTrue(orderedDraw.none { it.toolId == "DRAW:RAY" })
+        assertEquals("DRAW:CIRCLE", orderedDraw[0].toolId)
+        assertEquals("Wall Line", orderedDraw[1].effectiveLabel)
+
+        assertEquals(2, decoded.customAliases.size)
+        assertEquals("50x50 Box | Zoom", decoded.customAliases[0].description)
+        assertEquals(listOf("REC", "0,0", "50,50", "ZE"), CommandProcessor.expandMacroSteps("box50", decoded))
+        assertEquals(listOf("LINE", "0,0", "20,0", "DONE"), CommandProcessor.expandMacroSteps("LINE ; 0,0 ; 20,0 ; DONE", decoded))
+    }
+
+    @Test
+    fun `shortcut binding matches modifiers and formats combo string cleanly`() {
+        val binding = ShortcutBinding("tool:MOD:ROTATE", "Rotate", "r", shift = true)
+        assertTrue(binding.matches("R", ctrlDown = false, shiftDown = true, altDown = false))
+        assertFalse(binding.matches("R", ctrlDown = true, shiftDown = true, altDown = false))
+        assertEquals("Shift+R", binding.displayCombo())
+        assertEquals("Unbound", binding.copy(keyCodeName = "").displayCombo())
     }
 }

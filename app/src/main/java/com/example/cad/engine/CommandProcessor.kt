@@ -2,6 +2,7 @@ package com.example.cad.engine
 
 import com.example.cad.model.DimensionType
 import com.example.cad.model.Vec2
+import com.example.cad.model.WorkspaceCustomizationConfig
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -34,8 +35,26 @@ object CommandProcessor {
         "DIMLINEAR", "DIMALIGNED", "DIMANGULAR", "DIMRADIUS", "DIMDIAMETER", "DIMARC", "DIMCONTINUE", "DIMBASELINE", "LEADER", "MLEADER",
         "DIST", "AREA", "PERIMETER", "ID", "ZOOM", "ZE", "ZP", "ZA", "PAN",
         "LAYER", "STYLE", "DIMSTYLE", "UNITS", "DSETTINGS", "PROPERTIES", "PREVIEW", "FULLSCREEN",
+        "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU",
         "ORTHO", "GRID", "OSNAP", "POLAR", "SELECTALL", "DESELECT", "SAVE", "HELP"
     )
+
+    fun expandMacroSteps(
+        rawInput: String,
+        customization: WorkspaceCustomizationConfig
+    ): List<String> {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return listOf(trimmed)
+        val aliasEntry = customization.customAliases.firstOrNull {
+            it.alias.equals(trimmed, ignoreCase = true)
+        }
+        val expandedSource = aliasEntry?.targetCommand ?: trimmed
+        return if (expandedSource.contains(';')) {
+            expandedSource.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        } else {
+            listOf(expandedSource)
+        }
+    }
 
     fun parse(rawInput: String, lastPoint: Vec2?): ParsedCliInput {
         val input = rawInput.trim()
@@ -167,6 +186,7 @@ object CommandProcessor {
             "PR", "PROPS", "PROPERTIES", "CH" -> ParsedCliInput.OpenDialog("PROPERTIES")
             "PRE", "PREVIEW", "PLOTPREVIEW" -> ParsedCliInput.OpenDialog("PREVIEW")
             "FS", "FULLSCREEN", "CLEANSCREEN" -> ParsedCliInput.OpenDialog("FULLSCREEN")
+            "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU" -> ParsedCliInput.OpenDialog("CUSTOMIZE")
             "ORTHO" -> ParsedCliInput.ToggleFlag("ORTHO")
             "GRID" -> ParsedCliInput.ToggleFlag("GRID")
             "OSNAP" -> ParsedCliInput.ToggleFlag("OSNAP")

@@ -11,12 +11,17 @@ import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.SnapEngine
 import com.example.cad.geometry.SnapResult
 import com.example.cad.io.SampleDrawings
+import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
+import com.example.cad.model.CadGridStyle
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLayout
 import com.example.cad.model.CadLineType
+import com.example.cad.model.CadTextAlignment
+import com.example.cad.model.CadTextStyle
+import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.DimensionStyle
 import com.example.cad.model.DimensionType
@@ -72,6 +77,10 @@ data class CadWorkspaceUiState(
     val isBusy: Boolean = false,
     val loadingMessage: String = "Loading CAD Drawing...",
     val commandBarExpanded: Boolean = false,
+    val isFullScreen: Boolean = false,
+    val showPlotPreview: Boolean = false,
+    val pendingTextInsertAt: Vec2? = null,
+    val pendingOpenDialog: String? = null,
     val spatialIndex: CadSpatialIndex? = null
 ) {
     val selectedEntities: List<CadEntity>
@@ -116,6 +125,13 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                     state.copy(
                         snapSettings = state.snapSettings.copy(
                             gridSpacing = prefs.gridSpacing,
+                            gridXSpacing = prefs.gridSpacing,
+                            gridYSpacing = prefs.gridSpacing,
+                            snapXSpacing = prefs.gridSpacing,
+                            snapYSpacing = prefs.gridSpacing,
+                            gridStyle = prefs.gridStyle,
+                            majorLineEvery = prefs.majorLineEvery,
+                            snapAperturePx = prefs.snapAperturePx,
                             polarIncrementDeg = prefs.polarIncrementDeg
                         )
                     )
@@ -349,6 +365,17 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         if (state.activeTool is ActiveTool.Pan || state.activeTool is ActiveTool.ZoomWindow) return
 
         val snap = computeSnap(raw, state)
+        if (state.activeTool is ActiveTool.Draw && state.activeTool.tool == DrawTool.TEXT) {
+            _uiState.update {
+                it.copy(
+                    pendingTextInsertAt = snap.point,
+                    cursorWorld = snap.point,
+                    snapResult = snap,
+                    commandPrompt = "TEXT: Enter text content and style in dialog"
+                )
+            }
+            return
+        }
         val outcome = CadToolExecutor.handlePointTap(
             activeTool = state.activeTool,
             point = snap.point,
@@ -358,6 +385,49 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             hitToleranceWorld = tol
         )
         applyToolOutcome(outcome, snap)
+    }
+
+    fun dismissPendingTextPlace() {
+        _uiState.update { it.copy(pendingTextInsertAt = null) }
+    }
+
+    fun commitPlacedText(
+        position: Vec2,
+        text: String,
+        height: Double,
+        rotationDeg: Double,
+        styleName: String,
+        alignment: CadTextAlignment
+    ) {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            dismissPendingTextPlace()
+            return
+        }
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Add Text '$clean'")
+        val entity = CadText(
+            layerName = doc.currentLayerName,
+            position = position,
+            text = clean,
+            height = height.coerceIn(0.5, 500.0),
+            rotationDeg = rotationDeg,
+            textStyleName = styleName,
+            alignment = alignment
+        )
+        val nextDoc = doc.copy(
+            entities = doc.entities + entity,
+            currentTextStyleName = styleName,
+            isDirty = true
+        )
+        _uiState.update {
+            it.copy(
+                pendingTextInsertAt = null,
+                activeTool = ActiveTool.Select,
+                session = ToolSession()
+            )
+        }
+        commitDocChange(nextDoc, "Placed text \"$clean\"")
     }
 
     fun onSingleFingerDragStart(screenPos: Offset) {
@@ -594,9 +664,15 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             is ParsedCliInput.DeselectAll -> deselectAll()
             is ParsedCliInput.SaveDrawing -> saveDrawing()
             is ParsedCliInput.OpenLayers -> _uiState.update { it.copy(activePanelTab = WorkspacePanelTab.LAYERS) }
+            is ParsedCliInput.OpenDialog -> when (parsed.kind) {
+                "PREVIEW" -> setPlotPreview(true)
+                "FULLSCREEN" -> toggleFullScreen()
+                "PROPERTIES" -> _uiState.update { it.copy(activePanelTab = WorkspacePanelTab.PROPERTIES) }
+                else -> _uiState.update { it.copy(pendingOpenDialog = parsed.kind) }
+            }
             is ParsedCliInput.UndoCommand -> undo(parsed.steps)
             is ParsedCliInput.RedoCommand -> redo(parsed.steps)
-            is ParsedCliInput.Help -> appendHistory("Commands: LINE(L), PLINE(PL), REC, CIRCLE(C), ARC(A), ELLIPSE, SPLINE, MOVE(M), COPY(CO), ROTATE(RO), MIRROR(MI), OFFSET(O), TRIM(TR), EXTEND(EX), FILLET(F), CHAMFER(CHA), SCALE(SC), ARRAY(AR), UNDO(U), REDO, DIMLINEAR, DIST(DI), AREA, ID, ZE, ZP, PAN, SAVE. Coords: x,y | @dx,dy | @dist<ang")
+            is ParsedCliInput.Help -> appendHistory("Commands: LINE(L), PLINE(PL), REC, CIRCLE(C), ARC(A), ELLIPSE, SPLINE, TEXT(T), MOVE(M), COPY(CO), ROTATE(RO), MIRROR(MI), OFFSET(O), TRIM(TR), EXTEND(EX), FILLET(F), CHAMFER(CHA), SCALE(SC), ARRAY(AR), UNDO(U), REDO, STYLE(ST), DIMSTYLE(DST), UNITS(UN), DSETTINGS(DS), LAYERS, PREVIEW(PRE), FULLSCREEN(FS), DIST(DI), AREA, ID, ZE, ZP, PAN, SAVE. Coords: x,y | @dx,dy | @dist<ang")
             is ParsedCliInput.Unknown -> appendHistory("Unknown command '${parsed.raw}'. Type HELP for list.", isError = true)
         }
     }
@@ -763,6 +839,11 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update { it.copy(commandBarExpanded = !it.commandBarExpanded) }
     }
 
+    fun consumePendingDialog() = _uiState.update { it.copy(pendingOpenDialog = null) }
+    fun toggleFullScreen() = _uiState.update { it.copy(isFullScreen = !it.isFullScreen) }
+    fun setFullScreen(enabled: Boolean) = _uiState.update { it.copy(isFullScreen = enabled) }
+    fun setPlotPreview(enabled: Boolean) = _uiState.update { it.copy(showPlotPreview = enabled) }
+
     fun toggleGrid() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(gridVisible = !it.snapSettings.gridVisible)) }
     fun toggleGridSnap() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(gridSnapEnabled = !it.snapSettings.gridSnapEnabled)) }
     fun toggleOrtho() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(orthoMode = !it.snapSettings.orthoMode)) }
@@ -775,6 +856,10 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         state.copy(snapSettings = state.snapSettings.copy(enabledOsnaps = next))
     }
 
+    fun updateSnapSettings(transform: (SnapSettings) -> SnapSettings) {
+        _uiState.update { it.copy(snapSettings = transform(it.snapSettings)) }
+    }
+
     fun updateToolConfig(transform: (ToolNumericConfig) -> ToolNumericConfig) {
         _uiState.update { it.copy(toolConfig = transform(it.toolConfig)) }
     }
@@ -782,13 +867,116 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun updateDimensionStyle(style: DimensionStyle) {
         val doc = _uiState.value.document
         pushUndoSnapshot(doc, "Dimension Style")
-        commitDocChange(doc.copy(dimensionStyle = style, units = style.units, isDirty = true), "Updated dimension style")
+        commitDocChange(doc.copy(dimensionStyle = style, units = style.units, isDirty = true), "Updated dimension style '${style.name}'")
     }
 
     fun updateUnits(units: CadUnits) {
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Change Units")
-        commitDocChange(doc.copy(units = units, dimensionStyle = doc.dimensionStyle.copy(units = units), isDirty = true), "Units set to ${units.displayName}")
+        applyUnitSettings(
+            units = units,
+            unitFormat = doc.unitFormat,
+            precision = doc.dimensionStyle.decimalPrecision,
+            angleFormat = doc.angleFormat,
+            anglePrecision = doc.anglePrecision,
+            angleClockwise = doc.angleClockwise,
+            scaleExistingGeometry = false
+        )
+    }
+
+    fun applyUnitSettings(
+        units: CadUnits,
+        unitFormat: CadUnitFormat,
+        precision: Int,
+        angleFormat: CadAngleFormat,
+        anglePrecision: Int,
+        angleClockwise: Boolean,
+        scaleExistingGeometry: Boolean
+    ) {
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Unit Settings (${units.shortLabel})")
+        val factor = if (scaleExistingGeometry && doc.units != units) doc.units.mmFactor / units.mmFactor else 1.0
+        val scaledEntities = if (kotlin.math.abs(factor - 1.0) > 1e-6) {
+            doc.entities.map { GeometryOperations.scale(it, Vec2.ZERO, factor, newId = false) }
+        } else doc.entities
+        val scaledBlocks = if (kotlin.math.abs(factor - 1.0) > 1e-6) {
+            doc.blocks.mapValues { (_, blk) ->
+                blk.copy(
+                    basePoint = blk.basePoint * factor,
+                    entities = blk.entities.map { GeometryOperations.scale(it, Vec2.ZERO, factor, newId = false) }
+                )
+            }
+        } else doc.blocks
+        val nextDoc = doc.copy(
+            units = units,
+            unitFormat = unitFormat,
+            angleFormat = angleFormat,
+            anglePrecision = anglePrecision.coerceIn(0, 4),
+            angleClockwise = angleClockwise,
+            entities = scaledEntities,
+            blocks = scaledBlocks,
+            dimensionStyle = doc.dimensionStyle.copy(
+                units = units,
+                decimalPrecision = precision.coerceIn(0, 6)
+            ),
+            isDirty = true
+        )
+        commitDocChange(
+            nextDoc,
+            if (kotlin.math.abs(factor - 1.0) > 1e-6) "Units -> ${units.displayName} (${unitFormat.label}), scaled geometry ×${String.format(java.util.Locale.US, "%.4f", factor)}"
+            else "Units -> ${units.displayName} (${unitFormat.label}, .$precision)"
+        )
+        if (kotlin.math.abs(factor - 1.0) > 1e-6) zoomExtents()
+    }
+
+    // Text Style operations
+    fun createTextStyle(style: CadTextStyle) {
+        val clean = style.name.trim()
+        if (clean.isEmpty()) return
+        val doc = _uiState.value.document
+        if (doc.textStyles.any { it.name.equals(clean, ignoreCase = true) }) {
+            updateTextStyle(style.copy(name = clean))
+            return
+        }
+        pushUndoSnapshot(doc, "New Text Style '$clean'")
+        val nextDoc = doc.copy(
+            textStyles = doc.textStyles + style.copy(name = clean),
+            currentTextStyleName = clean,
+            isDirty = true
+        )
+        commitDocChange(nextDoc, "Created text style '$clean'")
+    }
+
+    fun updateTextStyle(style: CadTextStyle) {
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Edit Text Style '${style.name}'")
+        val updated = doc.textStyles.map {
+            if (it.name.equals(style.name, ignoreCase = true)) style else it
+        }
+        commitDocChange(doc.copy(textStyles = updated, isDirty = true), "Updated text style '${style.name}'")
+    }
+
+    fun deleteTextStyle(name: String) {
+        if (name.equals("Standard", ignoreCase = true)) return
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Delete Text Style '$name'")
+        val remaining = doc.textStyles.filterNot { it.name.equals(name, ignoreCase = true) }
+        val nextCurrent = if (doc.currentTextStyleName.equals(name, ignoreCase = true)) "Standard" else doc.currentTextStyleName
+        val updatedEntities = doc.entities.map { e ->
+            if (e is CadText && e.textStyleName.equals(name, ignoreCase = true)) e.copy(textStyleName = "Standard") else e
+        }
+        commitDocChange(
+            doc.copy(textStyles = remaining, currentTextStyleName = nextCurrent, entities = updatedEntities, isDirty = true),
+            "Deleted text style '$name'"
+        )
+    }
+
+    fun setCurrentTextStyle(name: String) {
+        _uiState.update {
+            it.copy(
+                document = it.document.copy(currentTextStyleName = name),
+                commandPrompt = "Active text style: $name"
+            )
+        }
     }
 
     // Layer Manager operations
@@ -816,6 +1004,36 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         } else doc.entities
         val nextCurrent = if (doc.currentLayerName == oldName && newLayerName != null) newLayerName else doc.currentLayerName
         commitDocChange(doc.copy(layers = updatedLayers, entities = updatedEntities, currentLayerName = nextCurrent, isDirty = true), "Updated layer '$oldName'")
+    }
+
+    fun isolateLayer(name: String) {
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Isolate Layer '$name'")
+        val updated = doc.layers.map { l ->
+            if (l.name == name) l.copy(isOn = true, isFrozen = false) else l.copy(isOn = false)
+        }
+        commitDocChange(doc.copy(layers = updated, currentLayerName = name, isDirty = true), "Isolated layer '$name'")
+    }
+
+    fun showAllLayers() {
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Turn All Layers On")
+        val updated = doc.layers.map { it.copy(isOn = true) }
+        commitDocChange(doc.copy(layers = updated, isDirty = true), "All layers turned ON")
+    }
+
+    fun thawAllLayers() {
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Thaw All Layers")
+        val updated = doc.layers.map { it.copy(isFrozen = false) }
+        commitDocChange(doc.copy(layers = updated, isDirty = true), "All layers thawed")
+    }
+
+    fun unlockAllLayers() {
+        val doc = _uiState.value.document
+        pushUndoSnapshot(doc, "Unlock All Layers")
+        val updated = doc.layers.map { it.copy(isLocked = false) }
+        commitDocChange(doc.copy(layers = updated, isDirty = true), "All layers unlocked")
     }
 
     fun deleteLayer(name: String) {
@@ -993,7 +1211,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
 
     private fun computeSnap(raw: Vec2, state: CadWorkspaceUiState): SnapResult {
         val visibleLayers = state.document.layers.filter { it.isOn && !it.isFrozen }.map { it.name }.toSet()
-        val tolWorld = 24.0 / max(0.05, state.viewport.zoom)
+        val tolWorld = state.snapSettings.snapAperturePx.toDouble() / max(0.05, state.viewport.zoom)
         return SnapEngine.resolveSnap(
             rawWorldPoint = raw,
             anchorPoint = state.session.collectedPoints.lastOrNull(),

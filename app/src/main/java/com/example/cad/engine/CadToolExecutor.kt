@@ -1,8 +1,8 @@
 package com.example.cad.engine
 
+import com.example.cad.geometry.CadFormatter
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
-import com.example.cad.io.CadExportEngine
 import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
@@ -151,7 +151,7 @@ object CadToolExecutor {
                     PreviewGeometry(entities = listOf(CadXLine(layerName = layer, origin = pts[0], direction = (cur - pts[0]).normalized())))
                 } else PreviewGeometry()
 
-                DrawTool.POINT -> PreviewGeometry()
+                DrawTool.POINT, DrawTool.TEXT -> PreviewGeometry()
             }
 
             is ActiveTool.Modify -> when (activeTool.tool) {
@@ -393,6 +393,23 @@ object CadToolExecutor {
                     updatedDocument = doc.copy(entities = doc.entities + xl, isDirty = true),
                     nextSession = ToolSession(),
                     promptMessage = "XLINE created",
+                    shouldCommitHistory = true
+                )
+            }
+            DrawTool.TEXT -> {
+                val style = doc.textStyleByName(doc.currentTextStyleName)
+                val ent = CadText(
+                    layerName = layer,
+                    position = pt,
+                    text = "TEXT",
+                    height = style.height.coerceAtLeast(0.5),
+                    textStyleName = style.name,
+                    alignment = style.alignment
+                )
+                ToolStepOutcome(
+                    updatedDocument = doc.copy(entities = doc.entities + ent, isDirty = true),
+                    nextSession = ToolSession(),
+                    promptMessage = "TEXT placed at (${fmt(pt.x)}, ${fmt(pt.y)})",
                     shouldCommitHistory = true
                 )
             }
@@ -678,7 +695,7 @@ object CadToolExecutor {
                 else -> {
                     val dim = CadDimension(layerName = "DIMENSIONS", dimType = type, p1 = pts[0], p2 = pts[1], dimLinePoint = pt)
                     val v = GeometryEngine.computeDimensionValue(dim, doc.dimensionStyle.scaleFactor)
-                    val txt = CadExportEngine.formatDimText(type, v, doc.dimensionStyle.decimalPrecision, doc.dimensionStyle.units.shortLabel)
+                    val txt = CadFormatter.formatDimText(doc, type, v)
                     ToolStepOutcome(
                         updatedDocument = doc.copy(entities = doc.entities + dim, isDirty = true),
                         nextSession = ToolSession(lastBaselineOrigin = pts[0], lastContinueEnd = pts[1]),

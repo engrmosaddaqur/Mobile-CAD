@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.cad.model.CadAngleFormat
+import com.example.cad.model.CadGridStyle
+import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
 import com.example.ui.theme.AppThemeMode
@@ -19,10 +23,15 @@ data class UserPreferences(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val canvasTheme: CanvasBackgroundTheme = CanvasBackgroundTheme.CAD_BLACK,
     val defaultUnits: CadUnits = CadUnits.MILLIMETERS,
+    val unitFormat: CadUnitFormat = CadUnitFormat.DECIMAL,
+    val angleFormat: CadAngleFormat = CadAngleFormat.DECIMAL_DEGREES,
     val decimalPrecision: Int = 2,
     val autoSaveEnabled: Boolean = true,
     val autoSaveIntervalSec: Int = 20,
     val gridSpacing: Double = 10.0,
+    val gridStyle: CadGridStyle = CadGridStyle.LINES,
+    val majorLineEvery: Int = 5,
+    val snapAperturePx: Float = 24f,
     val polarIncrementDeg: Double = 45.0,
     val showCrosshairCoords: Boolean = true
 )
@@ -33,10 +42,15 @@ class UserPreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CANVAS_THEME = stringPreferencesKey("canvas_theme")
         val DEFAULT_UNITS = stringPreferencesKey("default_units")
+        val UNIT_FORMAT = stringPreferencesKey("unit_format")
+        val ANGLE_FORMAT = stringPreferencesKey("angle_format")
         val PRECISION = intPreferencesKey("decimal_precision")
         val AUTOSAVE_ENABLED = booleanPreferencesKey("autosave_enabled")
         val AUTOSAVE_INTERVAL = intPreferencesKey("autosave_interval_sec")
         val GRID_SPACING = doublePreferencesKey("grid_spacing")
+        val GRID_STYLE = stringPreferencesKey("grid_style")
+        val MAJOR_LINE_EVERY = intPreferencesKey("major_line_every")
+        val SNAP_APERTURE_PX = floatPreferencesKey("snap_aperture_px")
         val POLAR_INC = doublePreferencesKey("polar_increment_deg")
         val SHOW_COORDS = booleanPreferencesKey("show_crosshair_coords")
     }
@@ -46,10 +60,15 @@ class UserPreferencesRepository(private val context: Context) {
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() } ?: AppThemeMode.DARK,
             canvasTheme = prefs[Keys.CANVAS_THEME]?.let { runCatching { CanvasBackgroundTheme.valueOf(it) }.getOrNull() } ?: CanvasBackgroundTheme.CAD_BLACK,
             defaultUnits = prefs[Keys.DEFAULT_UNITS]?.let { runCatching { CadUnits.valueOf(it) }.getOrNull() } ?: CadUnits.MILLIMETERS,
+            unitFormat = prefs[Keys.UNIT_FORMAT]?.let { runCatching { CadUnitFormat.valueOf(it) }.getOrNull() } ?: CadUnitFormat.DECIMAL,
+            angleFormat = prefs[Keys.ANGLE_FORMAT]?.let { runCatching { CadAngleFormat.valueOf(it) }.getOrNull() } ?: CadAngleFormat.DECIMAL_DEGREES,
             decimalPrecision = prefs[Keys.PRECISION] ?: 2,
             autoSaveEnabled = prefs[Keys.AUTOSAVE_ENABLED] ?: true,
             autoSaveIntervalSec = prefs[Keys.AUTOSAVE_INTERVAL] ?: 20,
             gridSpacing = prefs[Keys.GRID_SPACING] ?: 10.0,
+            gridStyle = prefs[Keys.GRID_STYLE]?.let { runCatching { CadGridStyle.valueOf(it) }.getOrNull() } ?: CadGridStyle.LINES,
+            majorLineEvery = prefs[Keys.MAJOR_LINE_EVERY] ?: 5,
+            snapAperturePx = prefs[Keys.SNAP_APERTURE_PX] ?: 24f,
             polarIncrementDeg = prefs[Keys.POLAR_INC] ?: 45.0,
             showCrosshairCoords = prefs[Keys.SHOW_COORDS] ?: true
         )
@@ -67,6 +86,14 @@ class UserPreferencesRepository(private val context: Context) {
         context.cadPrefsDataStore.edit { it[Keys.DEFAULT_UNITS] = units.name }
     }
 
+    suspend fun updateUnitFormat(format: CadUnitFormat) {
+        context.cadPrefsDataStore.edit { it[Keys.UNIT_FORMAT] = format.name }
+    }
+
+    suspend fun updateAngleFormat(format: CadAngleFormat) {
+        context.cadPrefsDataStore.edit { it[Keys.ANGLE_FORMAT] = format.name }
+    }
+
     suspend fun updateDecimalPrecision(precision: Int) {
         context.cadPrefsDataStore.edit { it[Keys.PRECISION] = precision.coerceIn(0, 4) }
     }
@@ -80,6 +107,18 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun updateGridSpacing(spacing: Double) {
         context.cadPrefsDataStore.edit { it[Keys.GRID_SPACING] = spacing.coerceIn(0.5, 500.0) }
+    }
+
+    suspend fun updateGridStyle(style: CadGridStyle) {
+        context.cadPrefsDataStore.edit { it[Keys.GRID_STYLE] = style.name }
+    }
+
+    suspend fun updateMajorLineEvery(every: Int) {
+        context.cadPrefsDataStore.edit { it[Keys.MAJOR_LINE_EVERY] = every.coerceIn(2, 20) }
+    }
+
+    suspend fun updateSnapAperturePx(aperturePx: Float) {
+        context.cadPrefsDataStore.edit { it[Keys.SNAP_APERTURE_PX] = aperturePx.coerceIn(10f, 60f) }
     }
 
     suspend fun updatePolarIncrement(deg: Double) {

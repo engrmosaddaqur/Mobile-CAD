@@ -1,6 +1,7 @@
 package com.example.cad.io
 
 import com.example.cad.model.AciColors
+import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadBlockDefinition
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
@@ -8,7 +9,12 @@ import com.example.cad.model.CadEntity.*
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLineType
 import com.example.cad.model.CadSourceFormat
+import com.example.cad.model.CadTextAlignment
+import com.example.cad.model.CadTextFont
+import com.example.cad.model.CadTextStyle
+import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
+import com.example.cad.model.DimensionStyle
 import com.example.cad.model.DimensionType
 import com.example.cad.model.Vec2
 import java.io.BufferedReader
@@ -75,7 +81,13 @@ object DxfParser {
         val blockEntities = mutableListOf<CadEntity>()
 
         var units = CadUnits.MILLIMETERS
+        var unitFormat = CadUnitFormat.DECIMAL
+        var dimPrecision = 2
+        var angleFormat = CadAngleFormat.DECIMAL_DEGREES
+        var anglePrecision = 1
+        var angleClockwise = false
         val layers = mutableMapOf<String, CadLayer>()
+        val textStyles = mutableMapOf<String, CadTextStyle>()
         val blocks = mutableMapOf<String, CadBlockDefinition>()
         val entities = mutableListOf<CadEntity>()
         val unsupportedCounts = mutableMapOf<String, Int>()
@@ -140,8 +152,28 @@ object DxfParser {
                 "HEADER" -> {
                     if (code == 9) {
                         headerVar = value.trim().uppercase()
-                    } else if (headerVar == "\$INSUNITS" && code == 70) {
-                        units = CadUnits.fromDxfCode(value.trim().toIntOrNull() ?: 4)
+                    } else if (code == 70) {
+                        val intVal = value.trim().toIntOrNull()
+                        when (headerVar) {
+                            "\$INSUNITS" -> units = CadUnits.fromDxfCode(intVal ?: 4)
+                            "\$LUNITS" -> unitFormat = when (intVal) {
+                                1 -> CadUnitFormat.SCIENTIFIC
+                                2 -> CadUnitFormat.DECIMAL
+                                3 -> CadUnitFormat.ENGINEERING
+                                4 -> CadUnitFormat.ARCHITECTURAL
+                                5 -> CadUnitFormat.FRACTIONAL
+                                else -> CadUnitFormat.DECIMAL
+                            }
+                            "\$LUPREC" -> if (intVal != null) dimPrecision = intVal.coerceIn(0, 6)
+                            "\$AUNITS" -> angleFormat = when (intVal) {
+                                1 -> CadAngleFormat.DEG_MIN_SEC
+                                2 -> CadAngleFormat.GRADIANS
+                                3 -> CadAngleFormat.RADIANS
+                                else -> CadAngleFormat.DECIMAL_DEGREES
+                            }
+                            "\$AUPREC" -> if (intVal != null) anglePrecision = intVal.coerceIn(0, 6)
+                            "\$ANGDIR" -> angleClockwise = (intVal == 1)
+                        }
                     }
                     hasPending = readNextPair()
                 }
@@ -156,6 +188,9 @@ object DxfParser {
                     } else if (code == 0 && value.trim().equals("LAYER", ignoreCase = true) && currentTable == "LAYER") {
                         hasPending = collectEntityPropsIntoBag()
                         parseLayer(bag)?.let { layers[it.name] = it }
+                    } else if (code == 0 && value.trim().equals("STYLE", ignoreCase = true) && currentTable == "STYLE") {
+                        hasPending = collectEntityPropsIntoBag()
+                        parseTextStyle(bag)?.let { textStyles[it.name] = it }
                     } else {
                         hasPending = readNextPair()
                     }
@@ -248,13 +283,23 @@ object DxfParser {
             )
         } else emptyList()
 
+        val mergedStyles = CadDocument.defaultTextStyles().associateBy { it.name }.toMutableMap()
+        mergedStyles.putAll(textStyles)
+
         return CadDocument(
             name = drawingName,
             units = units,
+            unitFormat = unitFormat,
+            angleFormat = angleFormat,
+            anglePrecision = anglePrecision,
+            angleClockwise = angleClockwise,
             layers = mergedLayers.values.toList(),
             currentLayerName = mergedLayers.keys.firstOrNull() ?: "0",
+            textStyles = mergedStyles.values.toList(),
+            currentTextStyleName = mergedStyles.keys.firstOrNull() ?: "Standard",
             blocks = blocks,
             entities = entities,
+            dimensionStyle = DimensionStyle(decimalPrecision = dimPrecision, units = units),
             sourceFormat = CadSourceFormat.DXF,
             sourceUri = sourceUri,
             importWarnings = warnings
@@ -271,6 +316,7 @@ object DxfParser {
         val ltypeName = bag.s(6, "CONTINUOUS").ifEmpty { "CONTINUOUS" }
         val lwRaw = bag.i(370, 25)
         val lwMm = if (lwRaw > 0) lwRaw / 100f else 0.25f
+        val isPlottable = if (bag.has(290)) bag.i(290, 1) != 0 else true
 
         return CadLayer(
             name = name,
@@ -280,7 +326,27 @@ object DxfParser {
             lineWeightMm = lwMm,
             isOn = isOn,
             isFrozen = (flags and 1) != 0,
-            isLocked = (flags and 4) != 0
+            isLocked = (flags and 4) != 0,
+            isPlottable = isPlottable
+        )
+    }
+
+    private fun parseTextStyle(bag: PropBag): CadTextStyle? {
+        val name = bag.s(2)
+        if (name.isEmpty()) return null
+        val fontFile = bag.s(3, "txt.shx").lowercase()
+        val fontFamily = when {
+            fontFile.contains("arial") || fontFile.contains("sans") -> CadTextFont.ARIAL_SANS
+            fontFile.contains("roman") || fontFile.contains("times") -> CadTextFont.ROMANS_SERIF
+            fontFile.contains("iso") -> CadTextFont.TECHNICAL_CONDENSED
+            else -> CadTextFont.SIMPLEX_MONO
+        }
+        return CadTextStyle(
+            name = name,
+            fontFamily = fontFamily,
+            height = bag.d(40, 3.5).takeIf { it > 0.1 } ?: 3.5,
+            widthFactor = bag.d(41, 1.0).coerceIn(0.25, 3.0),
+            obliqueAngleDeg = bag.d(50, 0.0).coerceIn(-45.0, 45.0)
         )
     }
 
@@ -387,12 +453,20 @@ object DxfParser {
             "TEXT", "MTEXT" -> {
                 val rawText = bag.s(1, "").replace("\\P", "\n").replace(MTEXT_BRACE_REGEX, "")
                 if (rawText.isEmpty()) return null
+                val styleName = bag.s(7, "Standard").ifEmpty { "Standard" }
+                val align = when (bag.i(72, 0)) {
+                    1 -> CadTextAlignment.CENTER
+                    2 -> CadTextAlignment.RIGHT
+                    else -> CadTextAlignment.LEFT
+                }
                 CadText(
                     layerName = layer, colorArgb = colorArgb,
                     position = Vec2(bag.d(10), bag.d(20)),
                     text = rawText,
                     height = bag.d(40, 4.0).coerceAtLeast(0.5),
-                    rotationDeg = bag.d(50, 0.0)
+                    rotationDeg = bag.d(50, 0.0),
+                    textStyleName = styleName,
+                    alignment = align
                 )
             }
 

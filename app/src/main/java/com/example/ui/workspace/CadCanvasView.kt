@@ -21,6 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.Icon
@@ -47,12 +49,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.cad.engine.ActiveTool
 import com.example.cad.engine.CadWorkspaceUiState
+import com.example.cad.geometry.CadFormatter
 import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.render.CadCanvasRenderer.renderScene
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCyan
 import com.example.ui.theme.JetBrainsMonoFamily
-import java.util.Locale
 import kotlin.math.abs
 
 @Composable
@@ -60,6 +62,8 @@ fun CadCanvasView(
     state: CadWorkspaceUiState,
     canvasTheme: CanvasBackgroundTheme,
     showCrosshairCoords: Boolean,
+    isFullScreen: Boolean = false,
+    onToggleFullScreen: () -> Unit = {},
     onViewportSizeChanged: (Float, Float) -> Unit,
     onPinchOrPan: (Offset, Float, Offset) -> Unit,
     onMouseWheelZoom: (Float, Offset) -> Unit,
@@ -202,15 +206,10 @@ fun CadCanvasView(
         // Top-left Live Coordinate & Active Tool HUD
         if (showCrosshairCoords) {
             val pt = state.snapResult?.point ?: state.cursorWorld ?: state.viewport.centerWorld
-            val precision = state.document.dimensionStyle.decimalPrecision.coerceIn(1, 4)
-            val fmtStr = "%.${precision}f"
-            val coordText = String.format(
-                Locale.US,
-                "X: $fmtStr  Y: $fmtStr %s",
-                pt.x,
-                pt.y,
-                state.document.units.shortLabel
-            )
+            val precision = state.document.dimensionStyle.decimalPrecision.coerceIn(0, 4)
+            val xFmt = CadFormatter.formatLength(pt.x, state.document.units, state.document.unitFormat, precision, includeUnitSuffix = false)
+            val yFmt = CadFormatter.formatLength(pt.y, state.document.units, state.document.unitFormat, precision, includeUnitSuffix = false)
+            val coordText = "X: $xFmt  Y: $yFmt ${state.document.units.shortLabel}"
             Surface(
                 color = Color(0xCC131B26),
                 shape = RoundedCornerShape(10.dp),
@@ -295,6 +294,13 @@ fun CadCanvasView(
                     active = false,
                     tag = "nav_zoom_all_btn",
                     onClick = onZoomAll
+                )
+                NavToolButton(
+                    icon = if (isFullScreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    desc = if (isFullScreen) "Exit Full Screen" else "Full Screen Canvas",
+                    active = isFullScreen,
+                    tag = "nav_fullscreen_btn",
+                    onClick = onToggleFullScreen
                 )
             }
         }

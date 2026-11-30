@@ -1,13 +1,18 @@
 package com.example.ui.workspace
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -42,17 +47,23 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -75,6 +86,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,15 +95,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.cad.engine.ActiveTool
@@ -99,7 +118,11 @@ import com.example.cad.engine.CadWorkspaceUiState
 import com.example.cad.engine.CadWorkspaceViewModel
 import com.example.cad.engine.CommandProcessor
 import com.example.cad.engine.WorkspacePanelTab
-import com.example.cad.model.CadUnits
+import com.example.cad.geometry.GeometryEngine
+import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.render.CadCanvasRenderer.renderScene
+import com.example.cad.render.PreviewGeometry
+import com.example.cad.render.ViewportState
 import com.example.data.ExportFormat
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCoral
@@ -115,12 +138,15 @@ fun CadWorkspaceScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val view = LocalView.current
 
     var showMoreMenu by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showSaveAsDialog by remember { mutableStateOf(false) }
     var showDimSettingsDialog by remember { mutableStateOf(false) }
-    var showOsnapDialog by remember { mutableStateOf(false) }
+    var showDraftingSettingsDialog by remember { mutableStateOf(false) }
+    var showTextStyleDialog by remember { mutableStateOf(false) }
+    var showFullLayerManager by remember { mutableStateOf(false) }
     var showUnitsDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
@@ -146,11 +172,39 @@ fun CadWorkspaceScreen(
         }
     }
 
+    LaunchedEffect(state.pendingOpenDialog) {
+        when (state.pendingOpenDialog) {
+            "LAYER" -> { showFullLayerManager = true; viewModel.consumePendingDialog() }
+            "TEXTSTYLE" -> { showTextStyleDialog = true; viewModel.consumePendingDialog() }
+            "DIMSTYLE" -> { showDimSettingsDialog = true; viewModel.consumePendingDialog() }
+            "UNITS" -> { showUnitsDialog = true; viewModel.consumePendingDialog() }
+            "DSETTINGS" -> { showDraftingSettingsDialog = true; viewModel.consumePendingDialog() }
+            else -> Unit
+        }
+    }
+
+    // Immersive full-screen system bar control when Canvas Full-Screen or Plot Preview is active
+    val immersiveActive = state.isFullScreen || state.showPlotPreview
+    DisposableEffect(immersiveActive, view) {
+        val window = view.context.findActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        if (controller != null && immersiveActive) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (controller != null && immersiveActive) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     BackHandler {
-        if (state.activeTool !is ActiveTool.Select) {
-            viewModel.selectTool(ActiveTool.Select)
-        } else {
-            onNavigateBack()
+        when {
+            state.showPlotPreview -> viewModel.setPlotPreview(false)
+            state.isFullScreen -> viewModel.setFullScreen(false)
+            state.activeTool !is ActiveTool.Select -> viewModel.selectTool(ActiveTool.Select)
+            else -> onNavigateBack()
         }
     }
 
@@ -165,10 +219,10 @@ fun CadWorkspaceScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
+                    .let { if (state.isFullScreen) it else it.statusBarsPadding().navigationBarsPadding() }
             ) {
-            // 1. TOP BAR: Back | Drawing Name | Save | Undo | Redo | More Options
+            if (!state.isFullScreen) {
+            // 1. TOP BAR: Back | Drawing Name | Save | Undo | Redo | Fullscreen | More Options
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
@@ -240,6 +294,15 @@ fun CadWorkspaceScreen(
                                 ?: stringResource(R.string.cd_redo)
                         )
                     }
+                    IconButton(
+                        onClick = { viewModel.toggleFullScreen() },
+                        modifier = Modifier.testTag("fullscreen_preview_btn")
+                    ) {
+                        Icon(
+                            Icons.Default.Fullscreen,
+                            contentDescription = "Full-Screen Canvas"
+                        )
+                    }
                     Box {
                         IconButton(
                             onClick = { showMoreMenu = true },
@@ -248,6 +311,17 @@ fun CadWorkspaceScreen(
                             Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_more_options))
                         }
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Plot / Print Preview (Full Screen)") },
+                                leadingIcon = { Icon(Icons.Default.Print, null) },
+                                onClick = { showMoreMenu = false; viewModel.setPlotPreview(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Full-Screen Canvas (Clean Screen)") },
+                                leadingIcon = { Icon(Icons.Default.Fullscreen, null) },
+                                onClick = { showMoreMenu = false; viewModel.setFullScreen(true) }
+                            )
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Save As...") },
                                 leadingIcon = { Icon(Icons.Default.SaveAs, null) },
@@ -265,6 +339,32 @@ fun CadWorkspaceScreen(
                             )
                             HorizontalDivider()
                             DropdownMenuItem(
+                                text = { Text("Layer Properties Manager...") },
+                                leadingIcon = { Icon(Icons.Default.Layers, null) },
+                                onClick = { showMoreMenu = false; showFullLayerManager = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Drafting Settings (OSNAP / Grid)...") },
+                                leadingIcon = { Icon(Icons.Default.Settings, null) },
+                                onClick = { showMoreMenu = false; showDraftingSettingsDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Text Styles (STYLE)...") },
+                                leadingIcon = { Icon(Icons.Default.TextFields, null) },
+                                onClick = { showMoreMenu = false; showTextStyleDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Dimension Style (DIMSTYLE)...") },
+                                leadingIcon = { Icon(Icons.Default.Straighten, null) },
+                                onClick = { showMoreMenu = false; showDimSettingsDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Drawing Units (${state.document.units.shortLabel})...") },
+                                leadingIcon = { Icon(Icons.Default.Tune, null) },
+                                onClick = { showMoreMenu = false; showUnitsDialog = true }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
                                 text = { Text("Select All") },
                                 leadingIcon = { Icon(Icons.Default.SelectAll, null) },
                                 onClick = { showMoreMenu = false; viewModel.selectAll() }
@@ -279,28 +379,96 @@ fun CadWorkspaceScreen(
                                 leadingIcon = { Icon(Icons.Default.History, null) },
                                 onClick = { showMoreMenu = false; showHistoryDialog = true }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Drawing Units (${state.document.units.shortLabel})") },
-                                leadingIcon = { Icon(Icons.Default.Straighten, null) },
-                                onClick = { showMoreMenu = false; showUnitsDialog = true }
-                            )
                         }
                     }
                 }
             }
+            } // end if (!state.isFullScreen) top bar
 
             if (state.isBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // 2. MAIN WORKSPACE (Adaptive Portrait vs Landscape)
-            if (isLandscape) {
+            // 2. MAIN WORKSPACE (Full-Screen Canvas OR Adaptive Portrait/Landscape)
+            if (state.isFullScreen) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    CadCanvasView(
+                        state = state,
+                        canvasTheme = prefs.canvasTheme,
+                        showCrosshairCoords = prefs.showCrosshairCoords,
+                        isFullScreen = true,
+                        onToggleFullScreen = { viewModel.setFullScreen(false) },
+                        onViewportSizeChanged = viewModel::onViewportSizeChanged,
+                        onPinchOrPan = viewModel::onPinchOrPan,
+                        onMouseWheelZoom = viewModel::onMouseWheelZoom,
+                        onPointerHover = viewModel::onPointerHover,
+                        onTap = viewModel::onCanvasTap,
+                        onDoubleTap = viewModel::zoomExtents,
+                        onSingleDragStart = viewModel::onSingleFingerDragStart,
+                        onSingleDrag = viewModel::onSingleFingerDrag,
+                        onSingleDragEnd = viewModel::onSingleFingerDragEnd,
+                        onZoomExtents = viewModel::zoomExtents,
+                        onZoomAll = viewModel::zoomAll,
+                        onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
+                        onZoomPrevious = viewModel::zoomPrevious,
+                        onTogglePanTool = {
+                            val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
+                            viewModel.selectTool(next)
+                        }
+                    )
+                    // Floating Clean-Screen Exit & Quick Actions Pill
+                    Surface(
+                        color = Color(0xE0131B26),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 16.dp)
+                            .border(1.dp, CadCyan.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.undo() },
+                                enabled = state.canUndo,
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (state.canUndo) Color(0xFFECF2F8) else Color.Gray, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
+                                onClick = { viewModel.zoomExtents() },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(Icons.Default.FitScreen, "Zoom Extents", tint = Color(0xFFECF2F8), modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
+                                onClick = { viewModel.setPlotPreview(true) },
+                                modifier = Modifier.size(38.dp).testTag("fullscreen_plot_preview_btn")
+                            ) {
+                                Icon(Icons.Default.Print, "Plot Preview", tint = CadAmber, modifier = Modifier.size(20.dp))
+                            }
+                            TextButton(
+                                onClick = { viewModel.setFullScreen(false) },
+                                modifier = Modifier.testTag("exit_fullscreen_btn")
+                            ) {
+                                Icon(Icons.Default.FullscreenExit, null, tint = CadCyan, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Exit Full Screen", color = CadCyan, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            } else if (isLandscape) {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         CadCanvasView(
                             state = state,
                             canvasTheme = prefs.canvasTheme,
                             showCrosshairCoords = prefs.showCrosshairCoords,
+                            isFullScreen = false,
+                            onToggleFullScreen = viewModel::toggleFullScreen,
                             onViewportSizeChanged = viewModel::onViewportSizeChanged,
                             onPinchOrPan = viewModel::onPinchOrPan,
                             onMouseWheelZoom = viewModel::onMouseWheelZoom,
@@ -332,7 +500,9 @@ fun CadWorkspaceScreen(
                             ActivePanelHost(
                                 state = state,
                                 viewModel = viewModel,
-                                onOpenDimSettings = { showDimSettingsDialog = true }
+                                onOpenDimSettings = { showDimSettingsDialog = true },
+                                onOpenTextStyles = { showTextStyleDialog = true },
+                                onOpenFullLayerManager = { showFullLayerManager = true }
                             )
                         }
                     }
@@ -344,6 +514,8 @@ fun CadWorkspaceScreen(
                         state = state,
                         canvasTheme = prefs.canvasTheme,
                         showCrosshairCoords = prefs.showCrosshairCoords,
+                        isFullScreen = false,
+                        onToggleFullScreen = viewModel::toggleFullScreen,
                         onViewportSizeChanged = viewModel::onViewportSizeChanged,
                         onPinchOrPan = viewModel::onPinchOrPan,
                         onMouseWheelZoom = viewModel::onMouseWheelZoom,
@@ -373,12 +545,15 @@ fun CadWorkspaceScreen(
                         ActivePanelHost(
                             state = state,
                             viewModel = viewModel,
-                            onOpenDimSettings = { showDimSettingsDialog = true }
+                            onOpenDimSettings = { showDimSettingsDialog = true },
+                            onOpenTextStyles = { showTextStyleDialog = true },
+                            onOpenFullLayerManager = { showFullLayerManager = true }
                         )
                     }
                 }
             }
 
+            if (!state.isFullScreen) {
             // 3. BOTTOM TOOLBAR: Draw | Modify | Dimension | Layers | Measure | Properties
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -440,19 +615,21 @@ fun CadWorkspaceScreen(
                         onToggleExpand = viewModel::toggleCommandBarExpanded
                     )
 
-                    // CAD Precision Status Bar (OSNAP, GRID, GSNAP, ORTHO, POLAR, DYN)
+                    // CAD Precision Status Bar (OSNAP, SNAPS..., GRID, GSNAP, ORTHO, POLAR, DYN, UNITS)
                     CadStatusBar(
                         state = state,
                         onToggleOsnap = viewModel::toggleOsnap,
-                        onOpenOsnapMenu = { showOsnapDialog = true },
+                        onOpenOsnapMenu = { showDraftingSettingsDialog = true },
                         onToggleGrid = viewModel::toggleGrid,
                         onToggleGridSnap = viewModel::toggleGridSnap,
                         onToggleOrtho = viewModel::toggleOrtho,
                         onTogglePolar = viewModel::togglePolar,
-                        onToggleDynamicInput = viewModel::toggleDynamicInput
+                        onToggleDynamicInput = viewModel::toggleDynamicInput,
+                        onOpenUnits = { showUnitsDialog = true }
                     )
                 }
             }
+            } // end if (!state.isFullScreen) bottom chrome
         }
 
             AnimatedVisibility(visible = state.isBusy) {
@@ -495,13 +672,29 @@ fun CadWorkspaceScreen(
                     }
                 }
             }
+            if (state.showPlotPreview) {
+                PlotPreviewOverlay(
+                    state = state,
+                    onExportPdf = {
+                        viewModel.setPlotPreview(false)
+                        pendingExportFormat = ExportFormat.PDF
+                        exportLauncher.launch("${state.document.name}.pdf")
+                    },
+                    onExportPng = {
+                        viewModel.setPlotPreview(false)
+                        pendingExportFormat = ExportFormat.PNG
+                        exportLauncher.launch("${state.document.name}.png")
+                    },
+                    onClose = { viewModel.setPlotPreview(false) }
+                )
+            }
         }
     }
 
     // Dialogs
     if (showDimSettingsDialog) {
         DimensionSettingsDialog(
-            style = state.document.dimensionStyle,
+            doc = state.document,
             onDismiss = { showDimSettingsDialog = false },
             onSave = {
                 viewModel.updateDimensionStyle(it)
@@ -510,11 +703,48 @@ fun CadWorkspaceScreen(
         )
     }
 
-    if (showOsnapDialog) {
-        OsnapSettingsDialog(
-            enabledModes = state.snapSettings.enabledOsnaps,
-            onToggleMode = viewModel::toggleOsnapMode,
-            onDismiss = { showOsnapDialog = false }
+    if (showDraftingSettingsDialog) {
+        DraftingSettingsDialog(
+            snapSettings = state.snapSettings,
+            onUpdateSnapSettings = viewModel::updateSnapSettings,
+            onToggleOsnapMode = viewModel::toggleOsnapMode,
+            onDismiss = { showDraftingSettingsDialog = false }
+        )
+    }
+
+    if (showTextStyleDialog) {
+        TextStyleDialog(
+            doc = state.document,
+            onSetCurrent = viewModel::setCurrentTextStyle,
+            onCreateOrUpdateStyle = viewModel::createTextStyle,
+            onDeleteStyle = viewModel::deleteTextStyle,
+            onDismiss = { showTextStyleDialog = false }
+        )
+    }
+
+    if (showFullLayerManager) {
+        LayerPropertiesManagerDialog(
+            doc = state.document,
+            onCreateLayer = viewModel::createLayer,
+            onSetCurrentLayer = viewModel::setCurrentLayer,
+            onUpdateLayer = viewModel::updateLayer,
+            onDeleteLayer = viewModel::deleteLayer,
+            onIsolateLayer = viewModel::isolateLayer,
+            onShowAllLayers = viewModel::showAllLayers,
+            onThawAllLayers = viewModel::thawAllLayers,
+            onUnlockAllLayers = viewModel::unlockAllLayers,
+            onDismiss = { showFullLayerManager = false }
+        )
+    }
+
+    state.pendingTextInsertAt?.let { insertPos ->
+        PlaceTextDialog(
+            doc = state.document,
+            position = insertPos,
+            onConfirm = { text, height, rot, styleName, align ->
+                viewModel.commitPlacedText(insertPos, text, height, rot, styleName, align)
+            },
+            onDismiss = viewModel::dismissPendingTextPlace
         )
     }
 
@@ -542,22 +772,10 @@ fun CadWorkspaceScreen(
     }
 
     if (showUnitsDialog) {
-        AlertDialog(
-            onDismissRequest = { showUnitsDialog = false },
-            title = { Text("Drawing Units") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CadUnits.entries.forEach { u ->
-                        FilterChip(
-                            selected = state.document.units == u,
-                            onClick = { viewModel.updateUnits(u); showUnitsDialog = false },
-                            label = { Text(u.displayName) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showUnitsDialog = false }) { Text("Close") } }
+        UnitSettingsDialog(
+            doc = state.document,
+            onApply = viewModel::applyUnitSettings,
+            onDismiss = { showUnitsDialog = false }
         )
     }
 
@@ -715,16 +933,20 @@ private fun UndoRedoHistoryDialog(
 private fun ActivePanelHost(
     state: CadWorkspaceUiState,
     viewModel: CadWorkspaceViewModel,
-    onOpenDimSettings: () -> Unit
+    onOpenDimSettings: () -> Unit,
+    onOpenTextStyles: () -> Unit,
+    onOpenFullLayerManager: () -> Unit
 ) {
     when (state.activePanelTab) {
         WorkspacePanelTab.DRAW -> DrawToolPanel(
             activeTool = state.activeTool,
             sessionPointsCount = state.session.collectedPoints.size,
             config = state.toolConfig,
+            currentTextStyleName = state.document.currentTextStyleName,
             onSelectTool = viewModel::selectTool,
             onUpdateConfig = viewModel::updateToolConfig,
-            onFinishShape = viewModel::finishActiveTool
+            onFinishShape = viewModel::finishActiveTool,
+            onOpenTextStyles = onOpenTextStyles
         )
         WorkspacePanelTab.MODIFY -> ModifyToolPanel(
             activeTool = state.activeTool,
@@ -745,7 +967,8 @@ private fun ActivePanelHost(
             onCreateLayer = viewModel::createLayer,
             onSetCurrentLayer = viewModel::setCurrentLayer,
             onUpdateLayer = viewModel::updateLayer,
-            onDeleteLayer = viewModel::deleteLayer
+            onDeleteLayer = viewModel::deleteLayer,
+            onOpenFullLayerManager = onOpenFullLayerManager
         )
         WorkspacePanelTab.MEASURE -> MeasureToolPanel(
             state = state,
@@ -967,7 +1190,8 @@ private fun CadStatusBar(
     onToggleGridSnap: () -> Unit,
     onToggleOrtho: () -> Unit,
     onTogglePolar: () -> Unit,
-    onToggleDynamicInput: () -> Unit
+    onToggleDynamicInput: () -> Unit,
+    onOpenUnits: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -978,7 +1202,7 @@ private fun CadStatusBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         StatusPill("OSNAP", state.snapSettings.osnapEnabled, "status_osnap", onToggleOsnap)
-        StatusPill("SNAPS…", false, "status_osnap_cfg", onOpenOsnapMenu)
+        StatusPill("DSET…", false, "status_osnap_cfg", onOpenOsnapMenu)
         StatusPill("GRID", state.snapSettings.gridVisible, "status_grid", onToggleGrid)
         StatusPill("GSNAP", state.snapSettings.gridSnapEnabled, "status_gsnap", onToggleGridSnap)
         StatusPill("ORTHO", state.snapSettings.orthoMode, "status_ortho", onToggleOrtho)
@@ -986,10 +1210,15 @@ private fun CadStatusBar(
         StatusPill("DYN", state.snapSettings.dynamicInput, "status_dyn", onToggleDynamicInput)
         Spacer(Modifier.width(4.dp))
         Text(
-            text = "${state.document.units.shortLabel.uppercase()} • ${state.document.currentLayerName}",
+            text = "${state.document.units.shortLabel.uppercase()} (${state.document.unitFormat.label}) • ${state.document.currentLayerName}",
             fontFamily = JetBrainsMonoFamily,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = CadCyan,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onOpenUnits)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .testTag("status_units_btn")
         )
     }
 }
@@ -1015,4 +1244,134 @@ private fun StatusPill(label: String, active: Boolean, tag: String, onClick: () 
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
+}
+
+@Composable
+private fun PlotPreviewOverlay(
+    state: CadWorkspaceUiState,
+    onExportPdf: () -> Unit,
+    onExportPng: () -> Unit,
+    onClose: () -> Unit
+) {
+    var whitePaper by remember { mutableStateOf(true) }
+    var previewViewport by remember(state.document.id) {
+        val bounds = state.spatialIndex?.totalBounds
+            ?: GeometryEngine.boundsOfAll(state.document.entities, state.document.blocks)
+        mutableStateOf(state.viewport.zoomToBounds(bounds, paddingRatio = 0.85))
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (whitePaper) Color(0xFFFDFEFE) else Color(0xFF0A192F))
+            .testTag("plot_preview_overlay")
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { sz ->
+                    if (sz.width > 10 && sz.height > 10) {
+                        val bounds = state.spatialIndex?.totalBounds
+                            ?: GeometryEngine.boundsOfAll(state.document.entities, state.document.blocks)
+                        previewViewport = previewViewport.copy(
+                            viewWidthPx = sz.width.toFloat(),
+                            viewHeightPx = sz.height.toFloat()
+                        ).zoomToBounds(bounds, paddingRatio = 0.86)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { centroid, pan, zoom, _ ->
+                        var vp = previewViewport
+                        if (kotlin.math.abs(zoom - 1f) > 0.001f) {
+                            vp = vp.zoomAtScreenPoint(zoom.toDouble(), centroid)
+                        }
+                        if (pan != Offset.Zero) {
+                            vp = vp.panByScreenDelta(pan)
+                        }
+                        previewViewport = vp
+                    }
+                }
+        ) {
+            renderScene(
+                doc = state.document,
+                viewport = previewViewport,
+                snapSettings = state.snapSettings.copy(gridVisible = false),
+                bgTheme = if (whitePaper) CanvasBackgroundTheme.PAPER_WHITE else CanvasBackgroundTheme.BLUEPRINT_NAVY,
+                cursorWorld = null,
+                snapResult = null,
+                preview = PreviewGeometry(),
+                spatialIndex = state.spatialIndex,
+                plotPreviewOnly = true
+            )
+        }
+
+        // Top Bar
+        Surface(
+            color = Color(0xD9131B26),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(14.dp)
+                .border(1.dp, Color(0xFF28374D), RoundedCornerShape(14.dp))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "PLOT PREVIEW — ${state.document.name} (${state.document.activeLayout.name})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = CadCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp).testTag("close_plot_preview_btn")) {
+                    Icon(Icons.Default.Close, "Close Plot Preview", tint = Color(0xFFECF2F8))
+                }
+            }
+        }
+
+        // Bottom Controls Pill
+        Surface(
+            color = Color(0xE0131B26),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 18.dp)
+                .border(1.dp, CadCyan.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TextButton(onClick = {
+                    val bounds = state.spatialIndex?.totalBounds
+                        ?: GeometryEngine.boundsOfAll(state.document.entities, state.document.blocks)
+                    previewViewport = previewViewport.zoomToBounds(bounds, paddingRatio = 0.86)
+                }) {
+                    Icon(Icons.Default.FitScreen, null, tint = CadCyan, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Fit", color = CadCyan)
+                }
+                TextButton(onClick = { whitePaper = !whitePaper }) {
+                    Text(if (whitePaper) "Paper: White" else "Blueprint", color = Color(0xFFECF2F8))
+                }
+                TextButton(onClick = onExportPdf) {
+                    Text("PDF", color = CadAmber)
+                }
+                TextButton(onClick = onExportPng) {
+                    Text("PNG", color = CadAmber)
+                }
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

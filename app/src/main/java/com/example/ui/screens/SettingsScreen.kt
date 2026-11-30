@@ -54,6 +54,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.cad.io.DefaultDwgSdkBridge
+import com.example.cad.model.CadAngleFormat
+import com.example.cad.model.CadGridStyle
+import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
 import com.example.data.UserPreferences
@@ -188,11 +191,59 @@ fun SettingsScreen(
                             }
                         }
 
+                        Text("Length Format", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CadUnitFormat.entries.forEach { f ->
+                                FilterChip(
+                                    selected = preferences.unitFormat == f,
+                                    onClick = { scope.launch { prefsRepo.updateUnitFormat(f) } },
+                                    label = { Text(f.label) }
+                                )
+                            }
+                        }
+
+                        Text("Angle Format", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CadAngleFormat.entries.forEach { af ->
+                                FilterChip(
+                                    selected = preferences.angleFormat == af,
+                                    onClick = { scope.launch { prefsRepo.updateAngleFormat(af) } },
+                                    label = { Text(af.label) }
+                                )
+                            }
+                        }
+
+                        Text("Grid Style", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CadGridStyle.entries.forEach { gs ->
+                                FilterChip(
+                                    selected = preferences.gridStyle == gs,
+                                    onClick = { scope.launch { prefsRepo.updateGridStyle(gs) } },
+                                    label = { Text(gs.label) }
+                                )
+                            }
+                        }
+
                         Text("Grid Base Spacing: ${preferences.gridSpacing.toInt()} units", style = MaterialTheme.typography.labelLarge)
                         Slider(
                             value = preferences.gridSpacing.toFloat(),
                             onValueChange = { v -> scope.launch { prefsRepo.updateGridSpacing(v.toDouble()) } },
                             valueRange = 1f..100f
+                        )
+
+                        Text("Major Grid Line Every: ${preferences.majorLineEvery} cells", style = MaterialTheme.typography.labelLarge)
+                        Slider(
+                            value = preferences.majorLineEvery.toFloat(),
+                            onValueChange = { v -> scope.launch { prefsRepo.updateMajorLineEvery(v.toInt()) } },
+                            valueRange = 2f..12f,
+                            steps = 9
+                        )
+
+                        Text("OSNAP AutoSnap Aperture: ${preferences.snapAperturePx.toInt()} px", style = MaterialTheme.typography.labelLarge)
+                        Slider(
+                            value = preferences.snapAperturePx,
+                            onValueChange = { v -> scope.launch { prefsRepo.updateSnapAperturePx(v) } },
+                            valueRange = 12f..48f
                         )
 
                         Text("Polar Tracking Increment", style = MaterialTheme.typography.labelLarge)

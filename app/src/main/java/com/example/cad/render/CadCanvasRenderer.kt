@@ -13,19 +13,25 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
+import com.example.cad.geometry.CadFormatter
 import com.example.cad.geometry.CadSpatialIndex
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.IntArrayList
 import com.example.cad.geometry.SnapResult
-import com.example.cad.io.CadExportEngine
 import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
+import com.example.cad.model.CadGridStyle
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLineType
+import com.example.cad.model.CadTextAlignment
+import com.example.cad.model.CadTextFont
 import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.model.DimArrowStyle
+import com.example.cad.model.DimensionStyle
+import com.example.cad.model.DimensionTextPosition
 import com.example.cad.model.DimensionType
 import com.example.cad.model.OsnapType
 import com.example.cad.model.SnapSettings
@@ -39,14 +45,9 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.sin
-
-data class PreviewGeometry(
-    val entities: List<CadEntity> = emptyList(),
-    val measurementText: String? = null,
-    val measurementAnchor: Vec2? = null,
-    val selectionRect: Pair<Vec2, Vec2>? = null
-)
+import kotlin.math.tan
 
 object CadCanvasRenderer {
 
@@ -86,7 +87,8 @@ object CadCanvasRenderer {
         snapResult: SnapResult?,
         preview: PreviewGeometry,
         spatialIndex: CadSpatialIndex? = null,
-        crosshairSizeRatio: Float = 0.06f
+        crosshairSizeRatio: Float = 0.06f,
+        plotPreviewOnly: Boolean = false
     ) {
         val bgColor = Color(bgTheme.backgroundArgb)
         drawRect(color = bgColor)
@@ -99,13 +101,15 @@ object CadCanvasRenderer {
             drawPaperSpaceSheet(layout, viewport, bgTheme.isDarkCanvas)
         }
 
-        // 2. Adaptive CAD Grid
-        if (snapSettings.gridVisible) {
-            drawAdaptiveGrid(viewport, visibleBounds, snapSettings.gridSpacing, bgTheme.isDarkCanvas)
+        // 2. Adaptive CAD Grid (hidden in Plot Preview)
+        if (!plotPreviewOnly && snapSettings.gridVisible) {
+            drawAdaptiveGrid(viewport, visibleBounds, snapSettings, bgTheme.isDarkCanvas)
         }
 
-        // 3. X & Y World Axes + UCS Triad
-        drawAxesAndUcs(viewport, bgTheme.isDarkCanvas)
+        // 3. X & Y World Axes + UCS Triad (hidden in Plot Preview)
+        if (!plotPreviewOnly) {
+            drawAxesAndUcs(viewport, bgTheme.isDarkCanvas)
+        }
 
         // 4. Entities (spatial-index O(k) frustum culled + adaptive LOD for 60fps on massive DWGs/DXFs)
         val exactLayerMap = HashMap<String, CadLayer>(doc.layers.size * 2)
@@ -139,7 +143,7 @@ object CadCanvasRenderer {
                 val eIdx = scratchVisibleIndices[k]
                 val entity = entities[eIdx]
                 val layer = exactLayerMap[entity.layerName] ?: upperLayerMap[entity.layerName.uppercase()]
-                if (layer != null && (!layer.isOn || layer.isFrozen)) continue
+                if (layer != null && (!layer.isOn || layer.isFrozen || (plotPreviewOnly && !layer.isPlottable))) continue
 
                 val eb = idx.boundsAt(eIdx)
                 val pxW = eb.width * zoom
@@ -169,36 +173,43 @@ object CadCanvasRenderer {
                     isPreview = false,
                     spatialIndex = idx,
                     screenExtentPx = maxDimPx,
-                    suppressDashing = disableDashesForSpeed
+                    suppressDashing = disableDashesForSpeed,
+                    ignoreSelectionHighlight = plotPreviewOnly
                 )
             }
 
             // 5. Object Grips for selected entities (O(selected) instead of scanning all entities)
-            for (selIdx in idx.selectedIndices) {
-                val entity = entities[selIdx]
-                if (!entity.isSelected) continue
-                drawEntityGrips(entity, viewport)
+            if (!plotPreviewOnly) {
+                for (selIdx in idx.selectedIndices) {
+                    val entity = entities[selIdx]
+                    if (!entity.isSelected) continue
+                    drawEntityGrips(entity, viewport)
+                }
             }
         } else {
             val visApprox = entities.size
             val disableDashesForSpeed = visApprox > 2500
             for (entity in entities) {
                 val layer = exactLayerMap[entity.layerName] ?: upperLayerMap[entity.layerName.uppercase()]
-                if (layer != null && (!layer.isOn || layer.isFrozen)) continue
+                if (layer != null && (!layer.isOn || layer.isFrozen || (plotPreviewOnly && !layer.isPlottable))) continue
 
                 if (entity !is CadRay && entity !is CadXLine) {
                     val eb = GeometryEngine.boundsOf(entity, doc.blocks)
                     if (!expandedBounds.intersects(eb)) continue
                     val maxDimPx = max(eb.width, eb.height) * viewport.zoom
-                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = maxDimPx, suppressDashing = disableDashesForSpeed)
+                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = maxDimPx, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly)
                 } else {
-                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = 500.0, suppressDashing = disableDashesForSpeed)
+                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = 500.0, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly)
                 }
             }
-            for (entity in entities) {
-                if (entity.isSelected) drawEntityGrips(entity, viewport)
+            if (!plotPreviewOnly) {
+                for (entity in entities) {
+                    if (entity.isSelected) drawEntityGrips(entity, viewport)
+                }
             }
         }
+
+        if (plotPreviewOnly) return
 
         // 6. Preview Entities (rubber-band)
         for (pEntity in preview.entities) {
@@ -341,63 +352,99 @@ object CadCanvasRenderer {
         }
     }
 
+    private fun adaptiveStep(baseSpacing: Double, zoom: Double, adaptive: Boolean): Double {
+        val safeBase = baseSpacing.coerceAtLeast(0.05)
+        val basePx = safeBase * zoom
+        if (!adaptive) {
+            return if (basePx < 6.0) safeBase * ceil(8.0 / max(0.1, basePx)) else safeBase
+        }
+        return when {
+            basePx < 16.0 -> safeBase * 10.0.pow(ceil(log10(28.0 / max(0.01, basePx))))
+            basePx > 180.0 -> max(0.01, safeBase * 10.0.pow(floor(log10(48.0 / basePx))))
+            else -> safeBase
+        }
+    }
+
     private fun DrawScope.drawAdaptiveGrid(
         viewport: ViewportState,
         bounds: Bounds2D,
-        baseSpacing: Double,
+        snapSettings: SnapSettings,
         isDarkCanvas: Boolean
     ) {
-        val basePx = baseSpacing * viewport.zoom
-        val step = if (basePx < 16.0) {
-            val factor = 10.0.pow(ceil(log10(28.0 / basePx)))
-            baseSpacing * factor
-        } else if (basePx > 180.0) {
-            val factor = 10.0.pow(floor(log10(48.0 / basePx)))
-            max(0.01, baseSpacing * factor)
-        } else {
-            baseSpacing
-        }
+        val zoom = viewport.zoom
+        val stepX = adaptiveStep(snapSettings.effectiveGridX, zoom, snapSettings.adaptiveGrid)
+        val stepY = adaptiveStep(snapSettings.effectiveGridY, zoom, snapSettings.adaptiveGrid)
+        val majorEvery = snapSettings.majorLineEvery.coerceIn(2, 20)
 
         val minorColor = if (isDarkCanvas) Color(0xFF1A2535) else Color(0xFFE1E8F0)
-        val majorColor = if (isDarkCanvas) Color(0xFF26364D) else Color(0xFFC8D4E2)
+        val majorColor = if (isDarkCanvas) Color(0xFF283A52) else Color(0xFFC2D0E0)
 
         val halfW = viewport.viewWidthPx * 0.5f
         val halfH = viewport.viewHeightPx * 0.5f
         val cx = viewport.centerWorld.x
         val cy = viewport.centerWorld.y
-        val zoom = viewport.zoom
 
-        val startX = floor(bounds.minX / step) * step
-        val endX = ceil(bounds.maxX / step) * step
+        val startX = floor(bounds.minX / stepX) * stepX
+        val endX = ceil(bounds.maxX / stepX) * stepX
+        val startY = floor(bounds.minY / stepY) * stepY
+        val endY = ceil(bounds.maxY / stepY) * stepY
+
+        if (snapSettings.gridStyle == CadGridStyle.DOTS) {
+            val dotColorMinor = if (isDarkCanvas) Color(0xFF334966) else Color(0xFFAAB8C9)
+            val dotColorMajor = if (isDarkCanvas) Color(0xFF4F6D94) else Color(0xFF7D91AA)
+            var x = startX
+            var cxCount = 0
+            while (x <= endX && cxCount < 85) {
+                val sx = (halfW + (x - cx) * zoom).toFloat()
+                val isMajorX = abs((x / (stepX * majorEvery)) - round(x / (stepX * majorEvery))) < 1e-4
+                var y = startY
+                var cyCount = 0
+                while (y <= endY && cyCount < 85) {
+                    val sy = (halfH - (y - cy) * zoom).toFloat()
+                    val isMajorY = abs((y / (stepY * majorEvery)) - round(y / (stepY * majorEvery))) < 1e-4
+                    val isMajor = isMajorX && isMajorY
+                    val sz = if (isMajor) 3.2f else 1.9f
+                    drawRect(
+                        color = if (isMajor) dotColorMajor else dotColorMinor,
+                        topLeft = Offset(sx - sz * 0.5f, sy - sz * 0.5f),
+                        size = Size(sz, sz)
+                    )
+                    y += stepY
+                    cyCount++
+                }
+                x += stepX
+                cxCount++
+            }
+            return
+        }
+
         var x = startX
         var count = 0
         while (x <= endX && count < 180) {
             val sx = (halfW + (x - cx) * zoom).toFloat()
-            val isMajor = abs((x / (step * 5.0)) - kotlin.math.round(x / (step * 5.0))) < 1e-4
+            val isMajor = abs((x / (stepX * majorEvery)) - round(x / (stepX * majorEvery))) < 1e-4
             drawLine(
                 color = if (isMajor) majorColor else minorColor,
                 start = Offset(sx, 0f),
                 end = Offset(sx, size.height),
-                strokeWidth = if (isMajor) 1.3f else 0.8f
+                strokeWidth = if (isMajor) 1.35f else 0.8f
             )
-            x += step
+            x += stepX
             count++
         }
 
-        val startY = floor(bounds.minY / step) * step
-        val endY = ceil(bounds.maxY / step) * step
         var y = startY
         count = 0
         while (y <= endY && count < 180) {
             val sy = (halfH - (y - cy) * zoom).toFloat()
-            val isMajor = abs((y / (step * 5.0)) - kotlin.math.round(y / (step * 5.0))) < 1e-4
+            val isMajor = abs((y / (stepY * majorEvery)) - round(y / (stepY * majorEvery))) < 1e-4
             drawLine(
                 color = if (isMajor) majorColor else minorColor,
                 start = Offset(0f, sy),
                 end = Offset(size.width, sy),
-                strokeWidth = if (isMajor) 1.3f else 0.8f
+                strokeWidth = if (isMajor) 1.35f else 0.8f
             )
-            y += step
+            y += stepY
             count++
         }
     }
@@ -428,22 +475,24 @@ object CadCanvasRenderer {
         isPreview: Boolean,
         spatialIndex: CadSpatialIndex?,
         screenExtentPx: Double,
-        suppressDashing: Boolean
+        suppressDashing: Boolean,
+        ignoreSelectionHighlight: Boolean = false
     ) {
+        val selected = entity.isSelected && !ignoreSelectionHighlight
         val baseArgb = entity.colorArgb ?: layer?.colorArgb ?: 0xFFFFFFFF.toInt()
         var color = Color(baseArgb)
         if (!isDarkCanvas && (baseArgb and 0xFFFFFF) == 0xFFFFFF) {
             color = Color(0xFF101923)
         }
         val alpha = if (isPreview) 0.85f else (1f - entity.transparency.coerceIn(0f, 0.9f))
-        color = if (entity.isSelected) Color(0xFF00E5FF) else if (alpha < 0.999f) color.copy(alpha = alpha) else color
+        color = if (selected) Color(0xFF00E5FF) else if (alpha < 0.999f) color.copy(alpha = alpha) else color
 
         val lw = entity.lineWeightMm ?: layer?.lineWeightMm ?: 0.25f
-        val strokePx = max(1.6f, lw * 5.2f) + (if (entity.isSelected) 1.6f else 0f)
+        val strokePx = max(1.6f, lw * 5.2f) + (if (selected) 1.6f else 0f)
         val lt = entity.lineType ?: layer?.lineType ?: CadLineType.CONTINUOUS
         val dashEffect = when {
             isPreview -> previewDashEffect
-            entity.isSelected -> selectedDashEffect
+            selected -> selectedDashEffect
             suppressDashing -> null
             else -> lineTypeDashCache[lt]
         }
@@ -584,7 +633,7 @@ object CadCanvasRenderer {
             }
             is CadText -> {
                 val rawFontPx = (entity.height * zoom).toFloat()
-                if (rawFontPx < 3.5f && !entity.isSelected) {
+                if (rawFontPx < 3.5f && !selected) {
                     if (rawFontPx >= 1.2f) {
                         val sp = viewport.worldToScreen(entity.position)
                         val approxW = (entity.text.length * rawFontPx * 0.55f).coerceAtLeast(3f)
@@ -593,18 +642,45 @@ object CadCanvasRenderer {
                     return
                 }
                 val sp = viewport.worldToScreen(entity.position)
-                val fontSizePx = rawFontPx.coerceIn(10f, 96f)
+                val fontSizePx = rawFontPx.coerceIn(10f, 110f)
+                val tStyle = doc.textStyleByName(entity.textStyleName)
+                val baseFamily = when (tStyle.fontFamily) {
+                    CadTextFont.SIMPLEX_MONO -> Typeface.MONOSPACE
+                    CadTextFont.ARIAL_SANS, CadTextFont.TECHNICAL_CONDENSED -> Typeface.SANS_SERIF
+                    CadTextFont.ROMANS_SERIF -> Typeface.SERIF
+                }
+                val tfStyle = when {
+                    tStyle.isBold && tStyle.isItalic -> Typeface.BOLD_ITALIC
+                    tStyle.isBold -> Typeface.BOLD
+                    tStyle.isItalic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
                 drawIntoCanvas { canvas ->
-                    nativeTextPaint.color = entity.colorArgb ?: layer?.colorArgb ?: if (isDarkCanvas) 0xFFECF2F8.toInt() else 0xFF101923.toInt()
-                    if (!isDarkCanvas && (nativeTextPaint.color and 0xFFFFFF) == 0xFFFFFF) {
-                        nativeTextPaint.color = 0xFF101923.toInt()
+                    nativeTextPaint.color = if (selected) {
+                        0xFF00E5FF.toInt()
+                    } else {
+                        val c = entity.colorArgb ?: layer?.colorArgb ?: if (isDarkCanvas) 0xFFECF2F8.toInt() else 0xFF101923.toInt()
+                        if (!isDarkCanvas && (c and 0xFFFFFF) == 0xFFFFFF) 0xFF101923.toInt() else c
                     }
+                    nativeTextPaint.typeface = Typeface.create(baseFamily, tfStyle)
                     nativeTextPaint.textSize = fontSizePx
+                    nativeTextPaint.textScaleX = tStyle.widthFactor.toFloat().coerceIn(0.4f, 2.5f)
+                    nativeTextPaint.textSkewX = -tan(Math.toRadians(tStyle.obliqueAngleDeg.coerceIn(-45.0, 45.0))).toFloat()
+                    nativeTextPaint.textAlign = when (entity.alignment) {
+                        CadTextAlignment.LEFT -> Paint.Align.LEFT
+                        CadTextAlignment.CENTER -> Paint.Align.CENTER
+                        CadTextAlignment.RIGHT -> Paint.Align.RIGHT
+                    }
                     canvas.nativeCanvas.save()
                     canvas.nativeCanvas.translate(sp.x, sp.y)
                     canvas.nativeCanvas.rotate(-entity.rotationDeg.toFloat())
                     canvas.nativeCanvas.drawText(entity.text, 0f, 0f, nativeTextPaint)
                     canvas.nativeCanvas.restore()
+
+                    nativeTextPaint.typeface = Typeface.MONOSPACE
+                    nativeTextPaint.textScaleX = 1f
+                    nativeTextPaint.textSkewX = 0f
+                    nativeTextPaint.textAlign = Paint.Align.LEFT
                 }
             }
             is CadBlockReference -> {
@@ -612,12 +688,12 @@ object CadCanvasRenderer {
                     ?: doc.blocks[entity.blockName]?.let { GeometryEngine.explodeBlockReference(entity, it) }
                     ?: return
                 for (sub in children) {
-                    val target = if (entity.isSelected) sub.copyCommon(isSelected = true) else sub
-                    drawCadEntity(target, doc, layer, viewport, isDarkCanvas, isPreview, spatialIndex, screenExtentPx, suppressDashing)
+                    val target = if (selected) sub.copyCommon(isSelected = true) else sub
+                    drawCadEntity(target, doc, layer, viewport, isDarkCanvas, isPreview, spatialIndex, screenExtentPx, suppressDashing, ignoreSelectionHighlight)
                 }
             }
             is CadDimension -> {
-                drawDimensionEntity(entity, doc, viewport, isDarkCanvas, strokePx)
+                drawDimensionEntity(entity, doc, viewport, isDarkCanvas, strokePx, ignoreSelectionHighlight)
             }
         }
     }
@@ -627,11 +703,16 @@ object CadCanvasRenderer {
         doc: CadDocument,
         viewport: ViewportState,
         isDarkCanvas: Boolean,
-        strokePx: Float
+        strokePx: Float,
+        ignoreSelectionHighlight: Boolean = false
     ) {
         val style = doc.dimensionStyle
-        val lineColor = if (dim.isSelected) Color(0xFF00E5FF) else Color(style.lineColorArgb)
+        val selected = dim.isSelected && !ignoreSelectionHighlight
+        val lineColor = if (selected) Color(0xFF00E5FF) else Color(style.lineColorArgb)
         val textArgb = if (!isDarkCanvas && (style.textColorArgb and 0xFFFFFF) == 0xFFFFFF) 0xFFB26A00.toInt() else style.textColorArgb
+        val arrowPx = (style.arrowSize * viewport.zoom).toFloat().coerceIn(7f, 22f)
+        val extOffPx = (style.extensionOffset * viewport.zoom).toFloat().coerceIn(2f, 16f)
+        val extExtendPx = (style.extensionExtend * viewport.zoom).toFloat().coerceIn(2f, 18f)
 
         val sp1 = viewport.worldToScreen(dim.p1)
         val sp2 = viewport.worldToScreen(dim.p2)
@@ -643,12 +724,17 @@ object CadCanvasRenderer {
                     abs(dim.dimLinePoint.x - (dim.p1.x + dim.p2.x) * 0.5)
                 val d1 = if (isHoriz) Offset(sp1.x, sDimPt.y) else Offset(sDimPt.x, sp1.y)
                 val d2 = if (isHoriz) Offset(sp2.x, sDimPt.y) else Offset(sDimPt.x, sp2.y)
-                drawLine(lineColor.copy(alpha = 0.7f), sp1, d1, strokeWidth = strokePx * 0.7f)
-                drawLine(lineColor.copy(alpha = 0.7f), sp2, d2, strokeWidth = strokePx * 0.7f)
+                drawExtensionLine(lineColor.copy(alpha = 0.72f), sp1, d1, extOffPx, extExtendPx, strokePx * 0.7f)
+                drawExtensionLine(lineColor.copy(alpha = 0.72f), sp2, d2, extOffPx, extExtendPx, strokePx * 0.7f)
                 drawLine(lineColor, d1, d2, strokeWidth = strokePx)
-                drawArrowhead(d1, d2, lineColor)
-                drawArrowhead(d2, d1, lineColor)
-                val mid = Offset((d1.x + d2.x) * 0.5f, (d1.y + d2.y) * 0.5f - 10f)
+                drawArrowhead(d1, d2, lineColor, style.arrowheadStyle, arrowPx)
+                drawArrowhead(d2, d1, lineColor, style.arrowheadStyle, arrowPx)
+                val yOff = when (style.textPosition) {
+                    DimensionTextPosition.ABOVE -> -10f
+                    DimensionTextPosition.CENTERED -> 4f
+                    DimensionTextPosition.OUTSIDE -> -20f
+                }
+                val mid = Offset((d1.x + d2.x) * 0.5f, (d1.y + d2.y) * 0.5f + yOff)
                 drawDimValueText(dim, doc, mid, textArgb, viewport)
             }
             DimensionType.ALIGNED -> {
@@ -657,18 +743,23 @@ object CadCanvasRenderer {
                 val off = (dim.dimLinePoint - dim.p1).dot(n)
                 val d1 = viewport.worldToScreen(dim.p1 + n * off)
                 val d2 = viewport.worldToScreen(dim.p2 + n * off)
-                drawLine(lineColor.copy(alpha = 0.7f), sp1, d1, strokeWidth = strokePx * 0.7f)
-                drawLine(lineColor.copy(alpha = 0.7f), sp2, d2, strokeWidth = strokePx * 0.7f)
+                drawExtensionLine(lineColor.copy(alpha = 0.72f), sp1, d1, extOffPx, extExtendPx, strokePx * 0.7f)
+                drawExtensionLine(lineColor.copy(alpha = 0.72f), sp2, d2, extOffPx, extExtendPx, strokePx * 0.7f)
                 drawLine(lineColor, d1, d2, strokeWidth = strokePx)
-                drawArrowhead(d1, d2, lineColor)
-                drawArrowhead(d2, d1, lineColor)
-                val mid = Offset((d1.x + d2.x) * 0.5f, (d1.y + d2.y) * 0.5f - 10f)
+                drawArrowhead(d1, d2, lineColor, style.arrowheadStyle, arrowPx)
+                drawArrowhead(d2, d1, lineColor, style.arrowheadStyle, arrowPx)
+                val yOff = when (style.textPosition) {
+                    DimensionTextPosition.ABOVE -> -10f
+                    DimensionTextPosition.CENTERED -> 4f
+                    DimensionTextPosition.OUTSIDE -> -20f
+                }
+                val mid = Offset((d1.x + d2.x) * 0.5f, (d1.y + d2.y) * 0.5f + yOff)
                 drawDimValueText(dim, doc, mid, textArgb, viewport)
             }
             DimensionType.RADIUS, DimensionType.DIAMETER -> {
                 drawLine(lineColor, sp1, sp2, strokeWidth = strokePx)
                 drawLine(lineColor, sp2, sDimPt, strokeWidth = strokePx)
-                drawArrowhead(sp2, sp1, lineColor)
+                drawArrowhead(sp2, sp1, lineColor, style.arrowheadStyle, arrowPx)
                 drawDimValueText(dim, doc, Offset(sDimPt.x + 8f, sDimPt.y - 8f), textArgb, viewport)
             }
             DimensionType.ANGULAR -> {
@@ -686,11 +777,34 @@ object CadCanvasRenderer {
                 val landing = Offset(sDimPt.x + 28f, sDimPt.y)
                 drawLine(lineColor, sp1, sDimPt, strokeWidth = strokePx)
                 drawLine(lineColor, sDimPt, landing, strokeWidth = strokePx)
-                drawArrowhead(sp1, sDimPt, lineColor)
+                drawArrowhead(sp1, sDimPt, lineColor, style.arrowheadStyle, arrowPx)
                 val text = dim.textOverride ?: dim.leaderLabel.ifEmpty { "NOTE" }
                 drawCanvasLabelBadge(text, Offset(landing.x + 4f, landing.y - 4f), 0xBB131B26.toInt(), textArgb)
             }
         }
+    }
+
+    private fun DrawScope.drawExtensionLine(
+        color: Color,
+        origin: Offset,
+        dimPt: Offset,
+        offsetPx: Float,
+        extendPx: Float,
+        strokeWidth: Float
+    ) {
+        val dx = dimPt.x - origin.x
+        val dy = dimPt.y - origin.y
+        val len = kotlin.math.hypot(dx, dy)
+        if (len < 2f) {
+            drawLine(color, origin, dimPt, strokeWidth = strokeWidth)
+            return
+        }
+        val ux = dx / len
+        val uy = dy / len
+        val startGap = min(offsetPx, len * 0.35f)
+        val s = Offset(origin.x + ux * startGap, origin.y + uy * startGap)
+        val e = Offset(dimPt.x + ux * extendPx, dimPt.y + uy * extendPx)
+        drawLine(color, s, e, strokeWidth = strokeWidth)
     }
 
     private fun DrawScope.drawDimValueText(
@@ -702,34 +816,71 @@ object CadCanvasRenderer {
     ) {
         val style = doc.dimensionStyle
         val valNum = GeometryEngine.computeDimensionValue(dim, style.scaleFactor)
-        val label = dim.textOverride ?: CadExportEngine.formatDimText(
-            dim.dimType, valNum, style.decimalPrecision, style.units.shortLabel
-        )
+        val label = dim.textOverride ?: CadFormatter.formatDimText(doc, dim.dimType, valNum)
+        val tStyle = doc.textStyleByName(style.textStyleName)
+        val baseFamily = when (tStyle.fontFamily) {
+            CadTextFont.SIMPLEX_MONO -> Typeface.MONOSPACE
+            CadTextFont.ARIAL_SANS, CadTextFont.TECHNICAL_CONDENSED -> Typeface.SANS_SERIF
+            CadTextFont.ROMANS_SERIF -> Typeface.SERIF
+        }
         drawIntoCanvas { canvas ->
             nativeTextPaint.color = textArgb
-            nativeTextPaint.textSize = (style.textHeight * viewport.zoom).toFloat().coerceIn(24f, 44f)
-            canvas.nativeCanvas.drawText(label, screenPos.x - 24f, screenPos.y, nativeTextPaint)
+            nativeTextPaint.typeface = baseFamily
+            nativeTextPaint.textAlign = Paint.Align.CENTER
+            nativeTextPaint.textSize = (style.textHeight * viewport.zoom).toFloat().coerceIn(22f, 44f)
+            canvas.nativeCanvas.drawText(label, screenPos.x, screenPos.y, nativeTextPaint)
+            nativeTextPaint.typeface = Typeface.MONOSPACE
+            nativeTextPaint.textAlign = Paint.Align.LEFT
         }
     }
 
-    private fun DrawScope.drawArrowhead(tip: Offset, from: Offset, color: Color) {
+    private fun DrawScope.drawArrowhead(
+        tip: Offset,
+        from: Offset,
+        color: Color,
+        arrowStyle: DimArrowStyle = DimArrowStyle.CLOSED_FILLED,
+        arrowSize: Float = 12f
+    ) {
         val dx = tip.x - from.x
         val dy = tip.y - from.y
         val len = kotlin.math.hypot(dx, dy)
         if (len < 1f) return
         val ux = dx / len
         val uy = dy / len
-        val size = 12f
-        val wing = 4.5f
-        val base = Offset(tip.x - ux * size, tip.y - uy * size)
-        val p1 = Offset(base.x - uy * wing, base.y + ux * wing)
-        val p2 = Offset(base.x + uy * wing, base.y - ux * wing)
-        scratchPath.reset()
-        scratchPath.moveTo(tip.x, tip.y)
-        scratchPath.lineTo(p1.x, p1.y)
-        scratchPath.lineTo(p2.x, p2.y)
-        scratchPath.close()
-        drawPath(scratchPath, color)
+        when (arrowStyle) {
+            DimArrowStyle.ARCHITECTURAL_TICK -> {
+                val half = arrowSize * 0.55f
+                val tx = ux - uy
+                val ty = uy + ux
+                val tLen = kotlin.math.hypot(tx, ty).coerceAtLeast(1f)
+                val nx = tx / tLen
+                val ny = ty / tLen
+                drawLine(color, Offset(tip.x - nx * half, tip.y - ny * half), Offset(tip.x + nx * half, tip.y + ny * half), strokeWidth = 2.6f)
+            }
+            DimArrowStyle.DOT -> {
+                drawCircle(color, radius = (arrowSize * 0.28f).coerceAtLeast(3f), center = tip)
+            }
+            DimArrowStyle.OPEN -> {
+                val wing = arrowSize * 0.38f
+                val base = Offset(tip.x - ux * arrowSize, tip.y - uy * arrowSize)
+                val p1 = Offset(base.x - uy * wing, base.y + ux * wing)
+                val p2 = Offset(base.x + uy * wing, base.y - ux * wing)
+                drawLine(color, tip, p1, strokeWidth = 2f)
+                drawLine(color, tip, p2, strokeWidth = 2f)
+            }
+            DimArrowStyle.CLOSED_FILLED -> {
+                val wing = arrowSize * 0.36f
+                val base = Offset(tip.x - ux * arrowSize, tip.y - uy * arrowSize)
+                val p1 = Offset(base.x - uy * wing, base.y + ux * wing)
+                val p2 = Offset(base.x + uy * wing, base.y - ux * wing)
+                scratchPath.reset()
+                scratchPath.moveTo(tip.x, tip.y)
+                scratchPath.lineTo(p1.x, p1.y)
+                scratchPath.lineTo(p2.x, p2.y)
+                scratchPath.close()
+                drawPath(scratchPath, color)
+            }
+        }
     }
 
     private fun DrawScope.drawOsnapMarker(center: Offset, type: OsnapType) {

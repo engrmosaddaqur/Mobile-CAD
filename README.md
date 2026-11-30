@@ -19,5 +19,8 @@ MOBILE CAD is a modular, offline-capable 2D CAD drafting and engineering applica
 
 ## Building & Testing
 - Build Debug APK: `gradle :app:assembleDebug`
-- Run Unit & Robolectric Tests: `gradle :app:testDebugUnitTest`
+- Run Android Unit & Robolectric Tests: `gradle :app:testDebugUnitTest`
+- Run Windows / Desktop CAD App (JVM): `gradle :desktop:run`
+- Build Desktop Distribution & Tests: `gradle :desktop:test :desktop:installDist`
+- Package Windows `.exe`: Built automatically via GitHub Actions workflow **Build MOBILE CAD Windows EXE** (`.github/workflows/build-windows-exe.yml`) using JDK 21 `jpackage` to produce `MOBILE_CAD-windows-x64.zip` containing `MOBILE CAD.exe`.
 - Adding Binary DWG Native SDK: Place compiled ABI libraries (`liblibredwg_jni.so` or ODA JNI wrapper implementing `DefaultDwgSdkBridge.convertDwgToDxf` / `convertDxfToDwg`) under `app/src/main/jniLibs/arm64-v8a/` and `app/src/main/jniLibs/x86_64/`.

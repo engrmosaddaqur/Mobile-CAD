@@ -480,6 +480,200 @@ class CadEngineTest {
         assertTrue(vm.uiState.value.canUndo)
     }
 
+    @Test
+    fun `cad formatter handles decimal architectural engineering fractional Scientific and angle formats`() {
+        val arch = com.example.cad.geometry.CadFormatter.formatLength(
+            value = 30.25,
+            units = CadUnits.INCHES,
+            format = com.example.cad.model.CadUnitFormat.ARCHITECTURAL,
+            precision = 2
+        )
+        assertEquals("2'-6 1/4\"", arch)
+
+        val eng = com.example.cad.geometry.CadFormatter.formatLength(
+            value = 18.5,
+            units = CadUnits.INCHES,
+            format = com.example.cad.model.CadUnitFormat.ENGINEERING,
+            precision = 1
+        )
+        assertEquals("1'-6.5\"", eng)
+
+        val sci = com.example.cad.geometry.CadFormatter.formatLength(
+            value = 1250.0,
+            units = CadUnits.MILLIMETERS,
+            format = com.example.cad.model.CadUnitFormat.SCIENTIFIC,
+            precision = 2
+        )
+        assertTrue(sci.contains("E+") && sci.endsWith("mm"))
+
+        val dms = com.example.cad.geometry.CadFormatter.formatAngle(
+            angleDeg = 30.5,
+            format = com.example.cad.model.CadAngleFormat.DEG_MIN_SEC,
+            precision = 1
+        )
+        assertTrue(dms.startsWith("30d30'"))
+
+        val grad = com.example.cad.geometry.CadFormatter.formatAngle(
+            angleDeg = 90.0,
+            format = com.example.cad.model.CadAngleFormat.GRADIANS,
+            precision = 0
+        )
+        assertEquals("100g", grad)
+    }
+
+    @Test
+    fun `dxf writer and parser preserve text styles units and layer plot flag`() {
+        val doc = CadDocument(
+            name = "StyleAndPlotTest",
+            units = CadUnits.INCHES,
+            unitFormat = com.example.cad.model.CadUnitFormat.ARCHITECTURAL,
+            angleFormat = com.example.cad.model.CadAngleFormat.DEG_MIN_SEC,
+            angleClockwise = true,
+            layers = listOf(
+                CadLayer("0"),
+                CadLayer("DEFPOINTS", isPlottable = false, lineWeightMm = 0.09f)
+            ),
+            textStyles = CadDocument.defaultTextStyles() + com.example.cad.model.CadTextStyle(
+                name = "NoteStyle",
+                fontFamily = com.example.cad.model.CadTextFont.ROMANS_SERIF,
+                height = 4.2,
+                widthFactor = 0.85,
+                obliqueAngleDeg = 12.0
+            ),
+            entities = listOf(
+                CadText(
+                    layerName = "DEFPOINTS",
+                    position = Vec2(12.0, 24.0),
+                    text = "NO PLOT",
+                    height = 4.2,
+                    textStyleName = "NoteStyle",
+                    alignment = com.example.cad.model.CadTextAlignment.CENTER
+                )
+            )
+        )
+        val out = ByteArrayOutputStream()
+        DxfWriter.write(doc, out)
+        val parsed = DxfParser.parse(ByteArrayInputStream(out.toByteArray()), "StyleAndPlotTest")
+
+        assertEquals(CadUnits.INCHES, parsed.units)
+        assertEquals(com.example.cad.model.CadUnitFormat.ARCHITECTURAL, parsed.unitFormat)
+        assertEquals(com.example.cad.model.CadAngleFormat.DEG_MIN_SEC, parsed.angleFormat)
+        assertTrue(parsed.angleClockwise)
+
+        val defLayer = parsed.layers.firstOrNull { it.name == "DEFPOINTS" }
+        assertNotNull(defLayer)
+        assertFalse(defLayer!!.isPlottable)
+
+        val parsedStyle = parsed.textStyles.firstOrNull { it.name == "NoteStyle" }
+        assertNotNull(parsedStyle)
+        assertEquals(0.85, parsedStyle!!.widthFactor, 1e-2)
+        assertEquals(12.0, parsedStyle.obliqueAngleDeg, 1e-2)
+
+        val parsedTxt = parsed.entities.filterIsInstance<CadText>().firstOrNull()
+        assertNotNull(parsedTxt)
+        assertEquals("NoteStyle", parsedTxt!!.textStyleName)
+        assertEquals(com.example.cad.model.CadTextAlignment.CENTER, parsedTxt.alignment)
+    }
+
+    @Test
+    fun `snap engine respects independent X and Y grid snap spacing`() {
+        val settings = SnapSettings(
+            osnapEnabled = false,
+            gridSnapEnabled = true,
+            polarTracking = false,
+            snapXSpacing = 5.0,
+            snapYSpacing = 20.0
+        )
+        val res = SnapEngine.resolveSnap(
+            rawWorldPoint = Vec2(14.0, 17.0),
+            anchorPoint = null,
+            entities = emptyList(),
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = settings,
+            snapToleranceWorld = 2.0
+        )
+        assertEquals(15.0, res.point.x, 1e-6)
+        assertEquals(20.0, res.point.y, 1e-6)
+    }
+
+    @Test
+    fun `viewmodel supports full screen preview text styles layer isolate unit scaling and cli dialogs`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = CadWorkspaceViewModel(app)
+        vm.loadNewDocumentWithParams("AutoCadParity", "QA", CadUnits.MILLIMETERS)
+
+        // Draw a 100mm line
+        vm.submitCommandInput("L")
+        vm.submitCommandInput("0,0")
+        vm.submitCommandInput("100,0")
+        assertEquals(1, vm.uiState.value.document.entities.size)
+
+        // Full screen and Plot preview toggles + CLI commands
+        assertFalse(vm.uiState.value.isFullScreen)
+        vm.submitCommandInput("FS")
+        assertTrue(vm.uiState.value.isFullScreen)
+        vm.toggleFullScreen()
+        assertFalse(vm.uiState.value.isFullScreen)
+
+        vm.submitCommandInput("PRE")
+        assertTrue(vm.uiState.value.showPlotPreview)
+        vm.setPlotPreview(false)
+        assertFalse(vm.uiState.value.showPlotPreview)
+
+        vm.submitCommandInput("ST")
+        assertEquals("TEXTSTYLE", vm.uiState.value.pendingOpenDialog)
+        vm.consumePendingDialog()
+        assertNull(vm.uiState.value.pendingOpenDialog)
+
+        // Create Text Style and place text
+        vm.createTextStyle(
+            com.example.cad.model.CadTextStyle(
+                name = "TitleNote",
+                fontFamily = com.example.cad.model.CadTextFont.ARIAL_SANS,
+                height = 6.0,
+                isBold = true
+            )
+        )
+        assertEquals("TitleNote", vm.uiState.value.document.currentTextStyleName)
+
+        vm.submitCommandInput("T")
+        vm.submitCommandInput("50,25")
+        assertNotNull(vm.uiState.value.pendingTextInsertAt)
+        vm.commitPlacedText(
+            position = Vec2(50.0, 25.0),
+            text = "SECTION A-A",
+            height = 6.0,
+            rotationDeg = 0.0,
+            styleName = "TitleNote",
+            alignment = com.example.cad.model.CadTextAlignment.CENTER
+        )
+        assertNull(vm.uiState.value.pendingTextInsertAt)
+        assertTrue(vm.uiState.value.document.entities.any { it is CadText && it.text == "SECTION A-A" && it.textStyleName == "TitleNote" })
+
+        // Layer Isolate & Show All
+        vm.createLayer("WALLS", 0xFFFF3B30.toInt(), 1)
+        vm.isolateLayer("WALLS")
+        assertTrue(vm.uiState.value.document.layerByName("WALLS").isOn)
+        assertFalse(vm.uiState.value.document.layerByName("0").isOn)
+        vm.showAllLayers()
+        assertTrue(vm.uiState.value.document.layerByName("0").isOn)
+
+        // Unit scaling: mm -> cm with scaleExistingGeometry = true should divide 100mm line -> 10cm
+        vm.applyUnitSettings(
+            units = CadUnits.CENTIMETERS,
+            unitFormat = com.example.cad.model.CadUnitFormat.DECIMAL,
+            precision = 2,
+            angleFormat = com.example.cad.model.CadAngleFormat.DECIMAL_DEGREES,
+            anglePrecision = 1,
+            angleClockwise = false,
+            scaleExistingGeometry = true
+        )
+        val scaledLine = vm.uiState.value.document.entities.filterIsInstance<CadLine>().first()
+        assertEquals(10.0, scaledLine.end.x, 1e-4)
+        assertEquals(CadUnits.CENTIMETERS, vm.uiState.value.document.units)
+    }
+
     // ==================== Synthetic Binary DWG Builders for Unit Tests ====================
 
     private class DwgTestBitWriter {

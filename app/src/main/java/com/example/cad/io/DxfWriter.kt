@@ -6,6 +6,7 @@ import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
+import com.example.cad.model.CadTextAlignment
 import com.example.cad.model.DimensionType
 import java.io.BufferedWriter
 import java.io.OutputStream
@@ -63,6 +64,27 @@ object DxfWriter {
         pairStr(1, "AC1024") // AutoCAD 2010 DXF
         pairStr(9, "\$INSUNITS")
         pairInt(70, doc.units.dxfCode)
+        pairStr(9, "\$LUNITS")
+        pairInt(70, when (doc.unitFormat) {
+            com.example.cad.model.CadUnitFormat.SCIENTIFIC -> 1
+            com.example.cad.model.CadUnitFormat.DECIMAL -> 2
+            com.example.cad.model.CadUnitFormat.ENGINEERING -> 3
+            com.example.cad.model.CadUnitFormat.ARCHITECTURAL -> 4
+            com.example.cad.model.CadUnitFormat.FRACTIONAL -> 5
+        })
+        pairStr(9, "\$LUPREC")
+        pairInt(70, doc.dimensionStyle.decimalPrecision.coerceIn(0, 8))
+        pairStr(9, "\$AUNITS")
+        pairInt(70, when (doc.angleFormat) {
+            com.example.cad.model.CadAngleFormat.DECIMAL_DEGREES -> 0
+            com.example.cad.model.CadAngleFormat.DEG_MIN_SEC -> 1
+            com.example.cad.model.CadAngleFormat.GRADIANS -> 2
+            com.example.cad.model.CadAngleFormat.RADIANS -> 3
+        })
+        pairStr(9, "\$AUPREC")
+        pairInt(70, doc.anglePrecision.coerceIn(0, 6))
+        pairStr(9, "\$ANGDIR")
+        pairInt(70, if (doc.angleClockwise) 1 else 0)
         pairStr(9, "\$EXTMIN")
         pairStr(10, fmt(bounds.minX))
         pairStr(20, fmt(bounds.minY))
@@ -77,6 +99,20 @@ object DxfWriter {
         pairStr(0, "SECTION")
         pairStr(2, "TABLES")
         pairStr(0, "TABLE")
+        pairStr(2, "STYLE")
+        pairInt(70, doc.textStyles.size)
+        for (ts in doc.textStyles) {
+            pairStr(0, "STYLE")
+            pairStr(2, ts.name)
+            pairInt(70, 0)
+            pairStr(40, fmt(ts.height))
+            pairStr(41, fmt(ts.widthFactor))
+            pairStr(50, fmt(ts.obliqueAngleDeg))
+            pairInt(71, 0)
+            pairStr(3, ts.fontFamily.dxfFontName)
+        }
+        pairStr(0, "ENDTAB")
+        pairStr(0, "TABLE")
         pairStr(2, "LAYER")
         pairInt(70, doc.layers.size)
         for (layer in doc.layers) {
@@ -90,6 +126,7 @@ object DxfWriter {
             pairInt(62, aci)
             pairStr(6, layer.lineType.dxfName)
             pairInt(370, (layer.lineWeightMm * 100).toInt())
+            pairInt(290, if (layer.isPlottable) 1 else 0)
         }
         pairStr(0, "ENDTAB")
         pairStr(0, "ENDSEC")
@@ -200,10 +237,17 @@ object DxfWriter {
             }
             is CadText -> {
                 writeCommon("TEXT")
+                pairStr(7, entity.textStyleName)
                 pairStr(10, fmt(entity.position.x)); pairStr(20, fmt(entity.position.y)); pairStr(30, "0.0")
                 pairStr(40, fmt(entity.height))
                 pairStr(1, entity.text)
                 pairStr(50, fmt(entity.rotationDeg))
+                val hJust = when (entity.alignment) {
+                    CadTextAlignment.LEFT -> 0
+                    CadTextAlignment.CENTER -> 1
+                    CadTextAlignment.RIGHT -> 2
+                }
+                if (hJust != 0) pairInt(72, hJust)
             }
             is CadBlockReference -> {
                 writeCommon("INSERT")

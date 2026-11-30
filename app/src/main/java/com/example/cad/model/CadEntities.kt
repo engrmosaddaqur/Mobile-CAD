@@ -217,7 +217,9 @@ sealed class CadEntity {
         val position: Vec2,
         val text: String,
         val height: Double = 4.0,
-        val rotationDeg: Double = 0.0
+        val rotationDeg: Double = 0.0,
+        val textStyleName: String = "Standard",
+        val alignment: CadTextAlignment = CadTextAlignment.LEFT
     ) : CadEntity() {
         override fun copyCommon(
             id: String, layerName: String, colorArgb: Int?, lineType: CadLineType?,

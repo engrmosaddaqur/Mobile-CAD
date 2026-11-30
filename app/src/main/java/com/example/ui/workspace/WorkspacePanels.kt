@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ZoomOutMap
@@ -86,9 +87,11 @@ fun DrawToolPanel(
     activeTool: ActiveTool,
     sessionPointsCount: Int,
     config: ToolNumericConfig,
+    currentTextStyleName: String = "Standard",
     onSelectTool: (ActiveTool) -> Unit,
     onUpdateConfig: ((ToolNumericConfig) -> ToolNumericConfig) -> Unit,
-    onFinishShape: (Boolean) -> Unit
+    onFinishShape: (Boolean) -> Unit,
+    onOpenTextStyles: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -112,7 +115,7 @@ fun DrawToolPanel(
             }
         }
 
-        // Contextual controls for Polyline/Spline/Line or Polygon sides
+        // Contextual controls for Polyline/Spline/Line, Polygon sides, or Text Style
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -124,6 +127,14 @@ fun DrawToolPanel(
                 Text("Sides: ${config.polygonSides}", style = MaterialTheme.typography.labelMedium, fontFamily = JetBrainsMonoFamily)
                 TextButton(onClick = { onUpdateConfig { it.copy(polygonSides = (it.polygonSides - 1).coerceAtLeast(3)) } }) { Text("-1") }
                 TextButton(onClick = { onUpdateConfig { it.copy(polygonSides = (it.polygonSides + 1).coerceAtMost(32)) } }) { Text("+1") }
+            }
+            if (activeTool is ActiveTool.Draw && activeTool.tool == DrawTool.TEXT) {
+                OutlinedButton(
+                    onClick = onOpenTextStyles,
+                    modifier = Modifier.height(34.dp).testTag("draw_text_style_btn")
+                ) {
+                    Text("Style: $currentTextStyleName", style = MaterialTheme.typography.labelMedium)
+                }
             }
             if (sessionPointsCount > 0 && activeTool is ActiveTool.Draw) {
                 if (activeTool.tool == DrawTool.POLYLINE || activeTool.tool == DrawTool.SPLINE) {
@@ -417,6 +428,7 @@ private fun drawToolIcon(tool: DrawTool): ImageVector = when (tool) {
     DrawTool.ARC -> Icons.Default.RoundedCorner
     DrawTool.ELLIPSE -> Icons.Default.AddCircleOutline
     DrawTool.SPLINE -> Icons.Default.Gesture
+    DrawTool.TEXT -> Icons.Default.TextFields
     DrawTool.POINT -> Icons.Default.MyLocation
     DrawTool.RAY -> Icons.AutoMirrored.Filled.CallMade
     DrawTool.XLINE -> Icons.Default.Timeline

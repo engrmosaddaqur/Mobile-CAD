@@ -150,6 +150,57 @@ enum class CadUnits(
     }
 }
 
+enum class CadUnitFormat(val label: String) {
+    DECIMAL("Decimal"),
+    ARCHITECTURAL("Architectural"),
+    ENGINEERING("Engineering"),
+    FRACTIONAL("Fractional"),
+    SCIENTIFIC("Scientific")
+}
+
+enum class CadAngleFormat(val label: String) {
+    DECIMAL_DEGREES("Decimal Degrees"),
+    DEG_MIN_SEC("Deg/Min/Sec"),
+    RADIANS("Radians"),
+    GRADIANS("Gradians")
+}
+
+enum class CadGridStyle(val label: String) {
+    LINES("Grid Lines"),
+    DOTS("Grid Dots")
+}
+
+enum class DimArrowStyle(val label: String) {
+    CLOSED_FILLED("Closed Filled"),
+    ARCHITECTURAL_TICK("Arch Tick"),
+    OPEN("Open"),
+    DOT("Dot")
+}
+
+enum class CadTextFont(val label: String, val dxfFontName: String) {
+    SIMPLEX_MONO("Simplex Mono", "txt.shx"),
+    ARIAL_SANS("Arial Sans", "arial.ttf"),
+    ROMANS_SERIF("Roman Serif", "romans.shx"),
+    TECHNICAL_CONDENSED("Technical", "isocp.shx")
+}
+
+enum class CadTextAlignment(val label: String) {
+    LEFT("Left"),
+    CENTER("Center"),
+    RIGHT("Right")
+}
+
+data class CadTextStyle(
+    val name: String = "Standard",
+    val fontFamily: CadTextFont = CadTextFont.SIMPLEX_MONO,
+    val height: Double = 3.5,
+    val widthFactor: Double = 1.0,
+    val obliqueAngleDeg: Double = 0.0,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val alignment: CadTextAlignment = CadTextAlignment.LEFT
+)
+
 enum class DimensionTextPosition(val label: String) {
     ABOVE("Above Line"),
     CENTERED("Centered"),
@@ -178,7 +229,12 @@ data class DimensionStyle(
     val decimalPrecision: Int = 2,
     val units: CadUnits = CadUnits.MILLIMETERS,
     val scaleFactor: Double = 1.0,
-    val textPosition: DimensionTextPosition = DimensionTextPosition.ABOVE
+    val textPosition: DimensionTextPosition = DimensionTextPosition.ABOVE,
+    val extensionOffset: Double = 1.5,
+    val extensionExtend: Double = 2.0,
+    val arrowheadStyle: DimArrowStyle = DimArrowStyle.CLOSED_FILLED,
+    val suppressTrailingZeros: Boolean = false,
+    val textStyleName: String = "Standard"
 )
 
 data class CadLayer(
@@ -190,7 +246,8 @@ data class CadLayer(
     val isOn: Boolean = true,
     val isFrozen: Boolean = false,
     val isLocked: Boolean = false,
-    val isPlottable: Boolean = true
+    val isPlottable: Boolean = true,
+    val description: String = ""
 )
 
 data class CadLayout(
@@ -239,12 +296,26 @@ data class SnapSettings(
     ),
     val gridVisible: Boolean = true,
     val gridSpacing: Double = 10.0,
+    val gridXSpacing: Double = 10.0,
+    val gridYSpacing: Double = 10.0,
+    val majorLineEvery: Int = 5,
+    val snapXSpacing: Double = 10.0,
+    val snapYSpacing: Double = 10.0,
+    val gridStyle: CadGridStyle = CadGridStyle.LINES,
+    val adaptiveGrid: Boolean = true,
     val gridSnapEnabled: Boolean = false,
     val orthoMode: Boolean = false,
     val polarTracking: Boolean = true,
     val polarIncrementDeg: Double = 45.0,
-    val dynamicInput: Boolean = true
-)
+    val osnapTrackingEnabled: Boolean = true,
+    val dynamicInput: Boolean = true,
+    val snapAperturePx: Float = 24f
+) {
+    val effectiveGridX: Double get() = if (gridXSpacing > 0.0) gridXSpacing else gridSpacing
+    val effectiveGridY: Double get() = if (gridYSpacing > 0.0) gridYSpacing else gridSpacing
+    val effectiveSnapX: Double get() = if (snapXSpacing > 0.0) snapXSpacing else effectiveGridX
+    val effectiveSnapY: Double get() = if (snapYSpacing > 0.0) snapYSpacing else effectiveGridY
+}
 
 enum class CanvasBackgroundTheme(val label: String, val backgroundArgb: Long, val isDarkCanvas: Boolean) {
     CAD_BLACK("Obsidian Black", 0xFF080C12, true),
@@ -264,8 +335,14 @@ data class CadDocument(
     val name: String = "Drawing1",
     val projectGroup: String = "Default Project",
     val units: CadUnits = CadUnits.MILLIMETERS,
+    val unitFormat: CadUnitFormat = CadUnitFormat.DECIMAL,
+    val angleFormat: CadAngleFormat = CadAngleFormat.DECIMAL_DEGREES,
+    val anglePrecision: Int = 1,
+    val angleClockwise: Boolean = false,
     val layers: List<CadLayer> = defaultLayers(),
     val currentLayerName: String = "0",
+    val textStyles: List<CadTextStyle> = defaultTextStyles(),
+    val currentTextStyleName: String = "Standard",
     val blocks: Map<String, CadBlockDefinition> = emptyMap(),
     val entities: List<CadEntity> = emptyList(),
     val layouts: List<CadLayout> = defaultLayouts(),
@@ -283,13 +360,25 @@ data class CadDocument(
     fun layerByName(name: String): CadLayer =
         layers.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: layers.first()
 
+    fun textStyleByName(name: String): CadTextStyle =
+        textStyles.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: textStyles.firstOrNull()
+            ?: CadTextStyle()
+
     companion object {
         fun defaultLayers(): List<CadLayer> = listOf(
             CadLayer("0", colorArgb = 0xFFFFFFFF.toInt(), aciColor = 7, lineWeightMm = 0.25f),
             CadLayer("DIMENSIONS", colorArgb = 0xFF00E5FF.toInt(), aciColor = 4, lineWeightMm = 0.18f),
             CadLayer("CENTERLINES", colorArgb = 0xFFFF5252.toInt(), aciColor = 1, lineType = CadLineType.CENTER, lineWeightMm = 0.15f),
             CadLayer("HIDDEN", colorArgb = 0xFFFFB300.toInt(), aciColor = 2, lineType = CadLineType.DASHED, lineWeightMm = 0.18f),
-            CadLayer("CONSTRUCTION", colorArgb = 0xFF64B5F6.toInt(), aciColor = 5, lineType = CadLineType.DOTTED, lineWeightMm = 0.13f)
+            CadLayer("CONSTRUCTION", colorArgb = 0xFF64B5F6.toInt(), aciColor = 5, lineType = CadLineType.DOTTED, lineWeightMm = 0.13f, isPlottable = false)
+        )
+
+        fun defaultTextStyles(): List<CadTextStyle> = listOf(
+            CadTextStyle(name = "Standard", fontFamily = CadTextFont.SIMPLEX_MONO, height = 3.5),
+            CadTextStyle(name = "Annotative", fontFamily = CadTextFont.ARIAL_SANS, height = 3.0, widthFactor = 0.95),
+            CadTextStyle(name = "TitleBlock", fontFamily = CadTextFont.ARIAL_SANS, height = 5.0, isBold = true),
+            CadTextStyle(name = "Engineering", fontFamily = CadTextFont.TECHNICAL_CONDENSED, height = 3.2, obliqueAngleDeg = 12.0, isItalic = true)
         )
 
         fun defaultLayouts(): List<CadLayout> = listOf(

@@ -142,11 +142,16 @@ object SnapEngine {
                 }
             }
 
-            if (snapSettings.gridSnapEnabled && snapSettings.gridSpacing > 1e-6 && bestOsnap == null) {
-                val step = snapSettings.gridSpacing
+            if (snapSettings.gridSnapEnabled &&
+                snapSettings.effectiveSnapX > 1e-6 &&
+                snapSettings.effectiveSnapY > 1e-6 &&
+                bestOsnap == null
+            ) {
+                val stepX = snapSettings.effectiveSnapX
+                val stepY = snapSettings.effectiveSnapY
                 constrained = Vec2(
-                    round(constrained.x / step) * step,
-                    round(constrained.y / step) * step
+                    round(constrained.x / stepX) * stepX,
+                    round(constrained.y / stepY) * stepY
                 )
             }
 
@@ -272,6 +277,13 @@ object SnapEngine {
                     GeometryEngine.explodeBlockReference(entity, def).forEach { sub ->
                         collectEntityOsnaps(sub, anchor, cursor, enabled, blocks, out)
                     }
+                }
+            }
+            is CadDimension -> {
+                if (OsnapType.ENDPOINT in enabled) {
+                    out.add(OsnapType.ENDPOINT to entity.p1)
+                    out.add(OsnapType.ENDPOINT to entity.p2)
+                    out.add(OsnapType.ENDPOINT to entity.dimLinePoint)
                 }
             }
             else -> Unit

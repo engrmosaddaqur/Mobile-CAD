@@ -22,6 +22,7 @@ enum class DrawTool(val commandName: String, val label: String) {
     ARC("ARC", "Arc"),
     ELLIPSE("ELLIPSE", "Ellipse"),
     SPLINE("SPLINE", "Spline"),
+    TEXT("TEXT", "Text"),
     POINT("POINT", "Point"),
     RAY("RAY", "Ray"),
     XLINE("XLINE", "XLine")

@@ -1,0 +1,147 @@
+package com.example.desktop
+
+import com.example.cad.engine.CommandProcessor
+import com.example.cad.engine.ParsedCliInput
+import com.example.cad.engine.UndoRedoManager
+import com.example.cad.geometry.CadFormatter
+import com.example.cad.io.DxfParser
+import com.example.cad.io.DxfWriter
+import com.example.cad.io.SampleDrawings
+import com.example.cad.model.CadAngleFormat
+import com.example.cad.model.CadDocument
+import com.example.cad.model.CadEntity.CadText
+import com.example.cad.model.CadGridStyle
+import com.example.cad.model.CadLayer
+import com.example.cad.model.CadTextAlignment
+import com.example.cad.model.CadTextFont
+import com.example.cad.model.CadTextStyle
+import com.example.cad.model.CadUnitFormat
+import com.example.cad.model.CadUnits
+import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.model.SnapSettings
+import com.example.cad.model.Vec2
+import com.example.cad.render.PreviewGeometry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+class DesktopEngineTest {
+
+    @Test
+    fun `desktop engine formats architectural engineering and dms units accurately`() {
+        val archHalf = CadFormatter.formatLength(24.5, CadUnits.INCHES, CadUnitFormat.ARCHITECTURAL, precision = 3)
+        assertEquals("2'-1/2\"", archHalf)
+
+        val archMixed = CadFormatter.formatLength(30.25, CadUnits.INCHES, CadUnitFormat.ARCHITECTURAL, precision = 2)
+        assertEquals("2'-6 1/4\"", archMixed)
+
+        val dms = CadFormatter.formatAngle(45.5, CadAngleFormat.DEG_MIN_SEC, precision = 1)
+        assertTrue(dms.startsWith("45d30'"))
+    }
+
+    @Test
+    fun `desktop viewport pans zooms and resets bounds accurately`() {
+        val vp0 = DesktopViewport(centerWorld = Vec2.ZERO, zoom = 4.0, viewWidthPx = 800.0, viewHeightPx = 600.0)
+        val pWorld = vp0.screenToWorld(200.0, 150.0)
+        val vpZoomed = vp0.zoomAtScreenPoint(2.0, 200.0, 150.0, pushHistory = true)
+        val pAfter = vpZoomed.screenToWorld(200.0, 150.0)
+        assertEquals(pWorld.x, pAfter.x, 1e-6)
+        assertEquals(pWorld.y, pAfter.y, 1e-6)
+        assertEquals(4.0, vpZoomed.zoomPrevious().zoom, 1e-6)
+    }
+
+    @Test
+    fun `desktop renderer draws scene to offscreen image and exports svg without errors`() {
+        val sample = SampleDrawings.architecturalStudioFloorPlan().let { d ->
+            d.copy(
+                layers = d.layers + CadLayer(name = "NOPLOT_NOTES", isPlottable = false),
+                textStyles = d.textStyles + CadTextStyle(name = "CustomArch", fontFamily = CadTextFont.ARIAL_SANS, height = 4.5, isBold = true),
+                entities = d.entities + CadText(
+                    layerName = "NOPLOT_NOTES",
+                    position = Vec2(10.0, 10.0),
+                    text = "NON-PLOT GUIDE",
+                    height = 4.0,
+                    textStyleName = "CustomArch",
+                    alignment = CadTextAlignment.CENTER
+                )
+            )
+        }
+        val img = BufferedImage(800, 600, BufferedImage.TYPE_INT_RGB)
+        val g2 = img.createGraphics()
+        try {
+            val vp = DesktopViewport(viewWidthPx = 800.0, viewHeightPx = 600.0)
+            DesktopRenderer.renderScene(
+                g2 = g2,
+                doc = sample,
+                viewport = vp,
+                snapSettings = SnapSettings(gridStyle = CadGridStyle.DOTS),
+                bgTheme = CanvasBackgroundTheme.CAD_BLACK,
+                cursorWorld = Vec2(10.0, 10.0),
+                snapResult = null,
+                preview = PreviewGeometry()
+            )
+            DesktopRenderer.renderScene(
+                g2 = g2,
+                doc = sample,
+                viewport = vp,
+                snapSettings = SnapSettings(gridVisible = false),
+                bgTheme = CanvasBackgroundTheme.PAPER_WHITE,
+                cursorWorld = null,
+                snapResult = null,
+                preview = PreviewGeometry(),
+                plotPreviewOnly = true
+            )
+        } finally {
+            g2.dispose()
+        }
+
+        val tmpSvg = File.createTempFile("mcad_test_", ".svg")
+        try {
+            DesktopRenderer.exportSvg(sample, tmpSvg)
+            val svgContent = tmpSvg.readText()
+            assertTrue(svgContent.contains("<svg"))
+            assertTrue(!svgContent.contains("NON-PLOT GUIDE"))
+        } finally {
+            tmpSvg.delete()
+        }
+    }
+
+    @Test
+    fun `dxf style table and layer plot flag round trip cleanly in shared engine`() {
+        val doc = CadDocument(
+            name = "DesktopRoundTrip",
+            layers = listOf(
+                CadLayer("0"),
+                CadLayer("REF", isPlottable = false)
+            ),
+            textStyles = CadDocument.defaultTextStyles() + CadTextStyle(
+                name = "ShopNote",
+                fontFamily = CadTextFont.ROMANS_SERIF,
+                height = 5.0,
+                widthFactor = 0.85,
+                obliqueAngleDeg = 10.0
+            ),
+            entities = listOf(
+                CadText(layerName = "0", position = Vec2(5.0, 5.0), text = "NOTE 1", height = 5.0, textStyleName = "ShopNote")
+            )
+        )
+        val out = ByteArrayOutputStream()
+        DxfWriter.write(doc, out)
+        val parsed = DxfParser.parse(ByteArrayInputStream(out.toByteArray()), "DesktopRoundTrip")
+        val ref = parsed.layers.firstOrNull { it.name == "REF" }
+        assertNotNull(ref)
+        assertEquals(false, ref!!.isPlottable)
+        val style = parsed.textStyles.firstOrNull { it.name == "ShopNote" }
+        assertNotNull(style)
+        assertEquals(0.85, style!!.widthFactor, 1e-2)
+        val undoMgr = UndoRedoManager()
+        undoMgr.record(doc, "Edit")
+        assertTrue(undoMgr.canUndo)
+        assertEquals(ParsedCliInput.OpenDialog("PREVIEW"), CommandProcessor.parse("PRE", null))
+    }
+}

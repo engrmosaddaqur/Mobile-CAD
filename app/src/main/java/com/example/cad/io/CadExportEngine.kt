@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
+import com.example.cad.geometry.CadFormatter
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadDocument
@@ -52,7 +53,7 @@ object CadExportEngine {
         val layerMap = doc.layers.associateBy { it.name.uppercase() }
         for (entity in doc.entities) {
             val layer = layerMap[entity.layerName.uppercase()]
-            if (layer != null && (!layer.isOn || layer.isFrozen)) continue
+            if (layer != null && (!layer.isOn || layer.isFrozen || !layer.isPlottable)) continue
 
             var argb = entity.colorArgb ?: layer?.colorArgb ?: Color.WHITE
             if (whitePaper && (argb and 0xFFFFFF) == 0xFFFFFF) {
@@ -478,15 +479,6 @@ object CadExportEngine {
         }
     }
 
-    fun formatDimText(type: DimensionType, value: Double, precision: Int, units: String): String {
-        val pattern = "%.${precision.coerceIn(0, 4)}f"
-        val numStr = String.format(Locale.US, pattern, value)
-        return when (type) {
-            DimensionType.ANGULAR -> "$numStr°"
-            DimensionType.RADIUS -> "R$numStr $units"
-            DimensionType.DIAMETER -> "Ø$numStr $units"
-            DimensionType.ARC_LENGTH -> "⌒$numStr $units"
-            else -> "$numStr $units"
-        }
-    }
+    fun formatDimText(type: DimensionType, value: Double, precision: Int, units: String): String =
+        CadFormatter.formatDimText(type, value, precision, units)
 }

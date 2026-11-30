@@ -18,6 +18,7 @@ sealed class ParsedCliInput {
     data object DeselectAll : ParsedCliInput()
     data object SaveDrawing : ParsedCliInput()
     data object OpenLayers : ParsedCliInput()
+    data class OpenDialog(val kind: String) : ParsedCliInput()
     data class UndoCommand(val steps: Int = 1) : ParsedCliInput()
     data class RedoCommand(val steps: Int = 1) : ParsedCliInput()
     data object Help : ParsedCliInput()
@@ -27,11 +28,13 @@ sealed class ParsedCliInput {
 object CommandProcessor {
 
     val allKnownCommands: List<String> = listOf(
-        "LINE", "PLINE", "TRIANGLE", "RECTANGLE", "CIRCLE", "POLYGON", "ARC", "ELLIPSE", "SPLINE", "POINT", "RAY", "XLINE",
+        "LINE", "PLINE", "TRIANGLE", "RECTANGLE", "CIRCLE", "POLYGON", "ARC", "ELLIPSE", "SPLINE", "TEXT", "MTEXT", "POINT", "RAY", "XLINE",
         "MOVE", "COPY", "ROTATE", "MIRROR", "OFFSET", "TRIM", "EXTEND", "STRETCH", "FILLET", "CHAMFER", "SCALE", "ARRAY",
         "EXPLODE", "JOIN", "BREAK", "ERASE", "DELETE", "UNDO", "REDO",
         "DIMLINEAR", "DIMALIGNED", "DIMANGULAR", "DIMRADIUS", "DIMDIAMETER", "DIMARC", "DIMCONTINUE", "DIMBASELINE", "LEADER", "MLEADER",
-        "DIST", "AREA", "PERIMETER", "ID", "ZOOM", "ZE", "ZP", "ZA", "PAN", "LAYER", "ORTHO", "GRID", "OSNAP", "SELECTALL", "DESELECT", "SAVE", "HELP"
+        "DIST", "AREA", "PERIMETER", "ID", "ZOOM", "ZE", "ZP", "ZA", "PAN",
+        "LAYER", "STYLE", "DIMSTYLE", "UNITS", "DSETTINGS", "PROPERTIES", "PREVIEW", "FULLSCREEN",
+        "ORTHO", "GRID", "OSNAP", "POLAR", "SELECTALL", "DESELECT", "SAVE", "HELP"
     )
 
     fun parse(rawInput: String, lastPoint: Vec2?): ParsedCliInput {
@@ -105,6 +108,7 @@ object CommandProcessor {
             "A", "ARC" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.ARC), "ARC: Specify center point, start radius point, and end angle")
             "EL", "ELLIPSE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.ELLIPSE), "ELLIPSE: Specify center, major axis endpoint, and minor radius")
             "SPL", "SPLINE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.SPLINE), "SPLINE: Specify control points, tap Done to finish")
+            "T", "TEXT", "MT", "MTEXT", "DT" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.TEXT), "TEXT: Tap insertion point to place text")
             "PO", "POINT" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.POINT), "POINT: Specify point location")
             "RAY" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.RAY), "RAY: Specify origin and direction point")
             "XL", "XLINE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.XLINE), "XLINE: Specify origin and direction point")
@@ -155,6 +159,14 @@ object CommandProcessor {
             "P", "PAN" -> ParsedCliInput.SwitchTool(ActiveTool.Pan, "PAN: Drag canvas to pan")
             "SELECT" -> ParsedCliInput.SwitchTool(ActiveTool.Select, "SELECT: Tap entities or drag Window/Crossing box")
             "LA", "LAYER" -> ParsedCliInput.OpenLayers
+            "LA_FULL", "LAYERS" -> ParsedCliInput.OpenDialog("LAYER")
+            "ST", "STYLE" -> ParsedCliInput.OpenDialog("TEXTSTYLE")
+            "DST", "DDIM", "DIMSTYLE" -> ParsedCliInput.OpenDialog("DIMSTYLE")
+            "UN", "UNITS" -> ParsedCliInput.OpenDialog("UNITS")
+            "DS", "DSETTINGS", "OS", "SNAP" -> ParsedCliInput.OpenDialog("DSETTINGS")
+            "PR", "PROPS", "PROPERTIES", "CH" -> ParsedCliInput.OpenDialog("PROPERTIES")
+            "PRE", "PREVIEW", "PLOTPREVIEW" -> ParsedCliInput.OpenDialog("PREVIEW")
+            "FS", "FULLSCREEN", "CLEANSCREEN" -> ParsedCliInput.OpenDialog("FULLSCREEN")
             "ORTHO" -> ParsedCliInput.ToggleFlag("ORTHO")
             "GRID" -> ParsedCliInput.ToggleFlag("GRID")
             "OSNAP" -> ParsedCliInput.ToggleFlag("OSNAP")

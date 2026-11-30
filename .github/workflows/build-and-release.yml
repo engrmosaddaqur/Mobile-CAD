@@ -30,12 +30,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Verify Gradle 9.3.1 on PATH
+      - name: Ensure Gradle 9.3.1 on PATH
         run: |
-          if ! command -v gradle >/dev/null 2>&1; then
+          if ! gradle --version 2>/dev/null | grep -q "Gradle 9\.3\.1"; then
             curl -fsSL -o /tmp/gradle-9.3.1-bin.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
-            unzip -q /tmp/gradle-9.3.1-bin.zip -d /opt
+            sudo rm -rf /opt/gradle-9.3.1
+            sudo unzip -q /tmp/gradle-9.3.1-bin.zip -d /opt
             echo "/opt/gradle-9.3.1/bin" >> "$GITHUB_PATH"
+            export PATH="/opt/gradle-9.3.1/bin:$PATH"
           fi
           gradle --version
 
@@ -56,10 +58,10 @@ jobs:
           fi
 
           mkdir -p "$SDK_DIR/licenses"
-          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
-          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
-          printf "\n8403addf88ab4874007e1c1e80a0025de2550a37\n" > "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
-          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_DIR/licenses/google-gdk-license"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" >> "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" >> "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\n8403addf88ab4874007e1c1e80a0025de2550a37\n" >> "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" >> "$SDK_DIR/licenses/google-gdk-license"
 
           if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
             SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
@@ -70,11 +72,18 @@ jobs:
           if [ -n "$SDKMANAGER" ]; then
             echo "Using sdkmanager: $SDKMANAGER (SDK_DIR=$SDK_DIR)"
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
-            MINOR_PKGS=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | tr -d '\r' | grep -oE 'platforms;android-36\.[0-9]+' | sort -u || true)
-            for PKG in $MINOR_PKGS; do
-              echo "Installing minor platform package: $PKG"
-              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$PKG" || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "cmdline-tools;latest" >/dev/null 2>&1 || true
+            if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+              SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            fi
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || true
+
+            EXTRA_PKGS=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | tr -d '\r' | grep -oE '(platforms;android-36\.[0-9]+|build-tools;36\.[0-9]+\.[0-9]+)' | sort -u || true)
+            for PKG in $EXTRA_PKGS; do
+              echo "Ensuring SDK package: $PKG"
+              "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$PKG" || true
             done
           fi
 
@@ -96,7 +105,7 @@ jobs:
       - name: Run Engine Unit Tests & Build Debug APK
         run: |
           set -e
-          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest :app:assembleDebug --no-daemon --stacktrace
+          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
           mkdir -p release-assets
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/MOBILE_CAD-debug.apk
@@ -127,39 +136,57 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Verify Gradle 9.3.1 on PATH
+      - name: Ensure Gradle 9.3.1 on PATH
         shell: pwsh
         run: |
-          if (-not (Get-Command gradle -ErrorAction SilentlyContinue)) {
+          $ErrorActionPreference = 'Continue'
+          $ver = (& gradle --version 2>&1) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $ver -notmatch "Gradle 9\.3\.1") {
+            $ErrorActionPreference = 'Stop'
             Invoke-WebRequest -Uri "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip" -OutFile "$env:TEMP\gradle-9.3.1-bin.zip"
+            if (Test-Path "C:\gradle\gradle-9.3.1") { Remove-Item -Recurse -Force "C:\gradle\gradle-9.3.1" }
             Expand-Archive -Path "$env:TEMP\gradle-9.3.1-bin.zip" -DestinationPath "C:\gradle" -Force
             "C:\gradle\gradle-9.3.1\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             $env:PATH = "C:\gradle\gradle-9.3.1\bin;$env:PATH"
           }
+          $ErrorActionPreference = 'Stop'
           gradle --version
+          if ($LASTEXITCODE -ne 0) { throw "Gradle check failed" }
 
       - name: Test and Stage Windows Desktop Distribution
-        run: gradle :desktop:test :desktop:installDist --no-daemon --stacktrace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gradle :desktop:test :desktop:installDist --no-daemon --no-configuration-cache --stacktrace --console=plain
+          if ($LASTEXITCODE -ne 0) { throw "Desktop Gradle build/test failed with exit code $LASTEXITCODE" }
 
       - name: Package Portable Windows EXE Bundle (zip)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $distDir = "desktop/build/install/MOBILE CAD/lib"
+          $stagingInput = "desktop/build/jpackage-input"
           $outDir = "desktop/build/windows-exe"
           if (-not (Test-Path $distDir)) {
             throw "Expected desktop distribution directory not found at $distDir"
           }
+          if (Test-Path $stagingInput) { Remove-Item -Recurse -Force $stagingInput }
           if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
-          jpackage `
+          New-Item -ItemType Directory -Path $stagingInput -Force | Out-Null
+          Copy-Item -Path "$distDir/*" -Destination $stagingInput -Recurse -Force
+
+          & jpackage `
             --type app-image `
             --name "MOBILE CAD" `
-            --input $distDir `
-            --main-jar mobile-cad-desktop.jar `
-            --main-class com.example.desktop.MobileCadWindowsAppKt `
+            --input $stagingInput `
+            --main-jar "mobile-cad-desktop.jar" `
+            --main-class "com.example.desktop.MobileCadWindowsAppKt" `
             --app-version "1.0.0" `
             --vendor "MOBILE CAD" `
             --dest $outDir
+          if ($LASTEXITCODE -ne 0) {
+            throw "jpackage failed with exit code $LASTEXITCODE"
+          }
           $exePath = Join-Path $outDir "MOBILE CAD/MOBILE CAD.exe"
           if (-not (Test-Path $exePath)) {
             throw "Expected executable not found at $exePath"
@@ -167,10 +194,15 @@ jobs:
           Compress-Archive -Path "$outDir/MOBILE CAD" -DestinationPath "desktop/build/MOBILE_CAD-windows-x64.zip" -Force
           Get-Item "desktop/build/MOBILE_CAD-windows-x64.zip" | Select-Object Name, Length
 
-      - name: Build Standalone Windows Installer (.exe) via Inno Setup
+      - name: Build Standalone Windows Installer (.exe)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $appImageDir = (Resolve-Path "desktop/build/windows-exe/MOBILE CAD").Path
+          $buildOutDir = (Resolve-Path "desktop/build").Path
+          $setupExe = Join-Path $buildOutDir "MOBILE_CAD-Setup-1.0.0.exe"
+          if (Test-Path $setupExe) { Remove-Item -Force $setupExe }
+
           $isccCandidates = @(
             "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
             "C:\Program Files\Inno Setup 6\ISCC.exe",
@@ -182,54 +214,106 @@ jobs:
             if ($cmd) { $iscc = $cmd.Source }
           }
           if (-not $iscc) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
             choco install innosetup -y --no-progress
+            $ErrorActionPreference = $prevPref
             $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           }
-          if (-not $iscc) {
-            throw "Could not locate Inno Setup compiler (ISCC.exe)"
+
+          $builtInstaller = $false
+          if ($iscc -and (Test-Path $iscc)) {
+            Write-Host "Compiling Windows installer with Inno Setup: $iscc"
+            $issPath = Join-Path $buildOutDir "mobile-cad-installer.iss"
+            $issLines = @(
+              "[Setup]",
+              "AppName=MOBILE CAD",
+              "AppVersion=1.0.0",
+              "AppPublisher=MOBILE CAD",
+              "DefaultDirName={autopf}\MOBILE CAD",
+              "DefaultGroupName=MOBILE CAD",
+              "OutputDir=$buildOutDir",
+              "OutputBaseFilename=MOBILE_CAD-Setup-1.0.0",
+              "Compression=lzma2",
+              "SolidCompression=yes",
+              "ArchitecturesAllowed=x64",
+              "ArchitecturesInstallIn64BitMode=x64",
+              "PrivilegesRequired=lowest",
+              "PrivilegesRequiredOverridesAllowed=dialog",
+              "WizardStyle=modern",
+              "",
+              "[Tasks]",
+              "Name: `"desktopicon`"; Description: `"{cm:CreateDesktopIcon}`"; GroupDescription: `"{cm:AdditionalIcons}`"",
+              "",
+              "[Files]",
+              "Source: `"$appImageDir\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
+              "",
+              "[Icons]",
+              "Name: `"{group}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"",
+              "Name: `"{autodesktop}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"; Tasks: desktopicon",
+              "",
+              "[Run]",
+              "Filename: `"{app}\MOBILE CAD.exe`"; Description: `"{cm:LaunchProgram,MOBILE CAD}`"; Flags: nowait postinstall skipifsilent"
+            )
+            $issLines | Set-Content -Path $issPath -Encoding ASCII
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            & $iscc $issPath
+            $isccCode = $LASTEXITCODE
+            $ErrorActionPreference = $prevPref
+            if ($isccCode -eq 0 -and (Test-Path $setupExe)) {
+              $builtInstaller = $true
+            } else {
+              Write-Warning "Inno Setup failed (exit $isccCode); falling back to NSIS..."
+            }
           }
 
-          $appImageDir = (Resolve-Path "desktop/build/windows-exe/MOBILE CAD").Path
-          $buildOutDir = (Resolve-Path "desktop/build").Path
-          $issPath = Join-Path $buildOutDir "mobile-cad-installer.iss"
-
-          $issLines = @(
-            "[Setup]",
-            "AppName=MOBILE CAD",
-            "AppVersion=1.0.0",
-            "AppPublisher=MOBILE CAD",
-            "DefaultDirName={autopf}\MOBILE CAD",
-            "DefaultGroupName=MOBILE CAD",
-            "OutputDir=$buildOutDir",
-            "OutputBaseFilename=MOBILE_CAD-Setup-1.0.0",
-            "Compression=lzma2",
-            "SolidCompression=yes",
-            "ArchitecturesAllowed=x64compatible",
-            "ArchitecturesInstallIn64BitMode=x64compatible",
-            "PrivilegesRequired=lowest",
-            "PrivilegesRequiredOverridesAllowed=dialog",
-            "WizardStyle=modern",
-            "",
-            "[Tasks]",
-            "Name: `"desktopicon`"; Description: `"{cm:CreateDesktopIcon}`"; GroupDescription: `"{cm:AdditionalIcons}`"",
-            "",
-            "[Files]",
-            "Source: `"$appImageDir\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
-            "",
-            "[Icons]",
-            "Name: `"{group}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"",
-            "Name: `"{autodesktop}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"; Tasks: desktopicon",
-            "",
-            "[Run]",
-            "Filename: `"{app}\MOBILE CAD.exe`"; Description: `"{cm:LaunchProgram,MOBILE CAD}`"; Flags: nowait postinstall skipifsilent"
-          )
-          $issLines | Set-Content -Path $issPath -Encoding UTF8
-
-          & $iscc $issPath
-          if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+          if (-not $builtInstaller) {
+            $makensis = @(
+              "C:\Program Files (x86)\NSIS\makensis.exe",
+              "C:\Program Files\NSIS\makensis.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $makensis) {
+              $cmdNsis = Get-Command makensis -ErrorAction SilentlyContinue
+              if ($cmdNsis) { $makensis = $cmdNsis.Source }
+            }
+            if (-not $makensis) {
+              throw "Neither Inno Setup (ISCC.exe) nor NSIS (makensis.exe) is available to package MOBILE_CAD-Setup-1.0.0.exe"
+            }
+            Write-Host "Compiling Windows installer with NSIS: $makensis"
+            $nsiPath = Join-Path $buildOutDir "mobile-cad-installer.nsi"
+            $nsiLines = @(
+              'Name "MOBILE CAD 1.0.0"',
+              "OutFile `"$setupExe`"",
+              'InstallDir "$LOCALAPPDATA\Programs\MOBILE CAD"',
+              'RequestExecutionLevel user',
+              'SetCompressor /SOLID lzma',
+              'Page directory',
+              'Page instfiles',
+              'UninstPage uninstConfirm',
+              'UninstPage instfiles',
+              'Section "Install"',
+              '  SetOutPath "$INSTDIR"',
+              "  File /r `"$appImageDir\*.*`"",
+              '  WriteUninstaller "$INSTDIR\Uninstall.exe"',
+              '  CreateDirectory "$SMPROGRAMS\MOBILE CAD"',
+              '  CreateShortCut "$SMPROGRAMS\MOBILE CAD\MOBILE CAD.lnk" "$INSTDIR\MOBILE CAD.exe"',
+              '  CreateShortCut "$SMPROGRAMS\MOBILE CAD\Uninstall.lnk" "$INSTDIR\Uninstall.exe"',
+              '  CreateShortCut "$DESKTOP\MOBILE CAD.lnk" "$INSTDIR\MOBILE CAD.exe"',
+              'SectionEnd',
+              'Section "Uninstall"',
+              '  Delete "$DESKTOP\MOBILE CAD.lnk"',
+              '  RMDir /r "$SMPROGRAMS\MOBILE CAD"',
+              '  RMDir /r "$INSTDIR"',
+              'SectionEnd'
+            )
+            $nsiLines | Set-Content -Path $nsiPath -Encoding ASCII
+            & $makensis $nsiPath
+            if ($LASTEXITCODE -ne 0) {
+              throw "NSIS compiler failed with exit code $LASTEXITCODE"
+            }
           }
-          $setupExe = "desktop/build/MOBILE_CAD-Setup-1.0.0.exe"
+
           if (-not (Test-Path $setupExe)) {
             throw "Expected Windows installer .exe was not generated at $setupExe"
           }
@@ -290,12 +374,6 @@ jobs:
           SETUP_SIZE=$(du -h release-assets/MOBILE_CAD-Setup-1.0.0.exe | awk '{print $1}')
           ZIP_SIZE=$(du -h release-assets/MOBILE_CAD-windows-x64.zip | awk '{print $1}')
 
-          for TAG in latest latest-apk latest-windows; do
-            gh release delete "$TAG" --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
-            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" 2>/dev/null || true
-          done
-          sleep 2
-
           printf '%s\n' \
             "Synchronized build from commit \`${GITHUB_SHA}\` (\`${GITHUB_REF_NAME}\`)." \
             "" \
@@ -304,7 +382,18 @@ jobs:
             "- **Windows 64-bit Portable Bundle (.zip):** \`MOBILE_CAD-windows-x64.zip\` (${ZIP_SIZE}, extract and run \`MOBILE CAD.exe\`) — SHA256: \`${ZIP_SHA}\`" \
             > release_notes.md
 
-          gh release create latest \
+          for TAG in latest-apk latest-windows; do
+            gh release delete "$TAG" --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" 2>/dev/null || true
+          done
+
+          if gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release delete latest --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" 2>/dev/null || true
+            sleep 4
+          fi
+
+          if ! gh release create latest \
             release-assets/MOBILE_CAD-debug.apk \
             release-assets/MOBILE_CAD-Setup-1.0.0.exe \
             release-assets/MOBILE_CAD-windows-x64.zip \
@@ -312,4 +401,17 @@ jobs:
             --target "${GITHUB_SHA}" \
             --latest \
             --title "MOBILE CAD Latest (APK + Windows EXE)" \
-            --notes-file release_notes.md
+            --notes-file release_notes.md; then
+            sleep 4
+            gh release upload latest \
+              release-assets/MOBILE_CAD-debug.apk \
+              release-assets/MOBILE_CAD-Setup-1.0.0.exe \
+              release-assets/MOBILE_CAD-windows-x64.zip \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+            gh release edit latest \
+              --repo "${GITHUB_REPOSITORY}" \
+              --latest \
+              --title "MOBILE CAD Latest (APK + Windows EXE)" \
+              --notes-file release_notes.md
+          fi

@@ -328,8 +328,14 @@ private fun ModifyParamBadge(
 @Composable
 fun DimensionToolPanel(
     activeTool: ActiveTool,
+    sessionPointsCount: Int = 0,
+    selectedLineCount: Int = 0,
     customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig(),
+    onSelectSmartDimension: () -> Unit = {},
     onSelectDimension: (DimensionType) -> Unit,
+    onFinishDimension: () -> Unit = {},
+    onResetDimension: () -> Unit = {},
+    onDimensionSelectedLines: () -> Unit = {},
     onOpenDimensionSettings: () -> Unit
 ) {
     val orderedPrefs = remember(customization.toolPrefs) {
@@ -346,15 +352,25 @@ fun DimensionToolPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(orderedPrefs, key = { it.toolId }) { pref ->
-                val type = DimensionType.entries.firstOrNull { "DIM:${it.commandName}" == pref.toolId }
-                if (type != null) {
+                if (pref.toolId == "DIM:DIMENSION") {
                     ToolGridChip(
-                        icon = Icons.Default.Straighten,
+                        icon = Icons.Default.SquareFoot,
                         label = pref.effectiveLabel,
-                        selected = activeTool == ActiveTool.Dimension(type),
-                        tag = "dim_tool_${type.commandName.lowercase()}",
-                        onClick = { onSelectDimension(type) }
+                        selected = activeTool == ActiveTool.Dimensioning,
+                        tag = "dim_tool_smart",
+                        onClick = onSelectSmartDimension
                     )
+                } else {
+                    val type = DimensionType.entries.firstOrNull { "DIM:${it.commandName}" == pref.toolId }
+                    if (type != null) {
+                        ToolGridChip(
+                            icon = Icons.Default.Straighten,
+                            label = pref.effectiveLabel,
+                            selected = activeTool == ActiveTool.Dimension(type),
+                            tag = "dim_tool_${type.commandName.lowercase()}",
+                            onClick = { onSelectDimension(type) }
+                        )
+                    }
                 }
             }
             item {
@@ -365,6 +381,42 @@ fun DimensionToolPanel(
                     tag = "dim_settings_btn",
                     onClick = onOpenDimensionSettings
                 )
+            }
+        }
+
+        val isDimMode = activeTool is ActiveTool.Dimensioning || activeTool is ActiveTool.Dimension
+        if (selectedLineCount > 0 || (isDimMode && sessionPointsCount > 0)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selectedLineCount > 0) {
+                    OutlinedButton(
+                        onClick = onDimensionSelectedLines,
+                        modifier = Modifier.height(34.dp).testTag("dim_selected_lines_btn")
+                    ) {
+                        Text(
+                            if (selectedLineCount == 1) "Dim Selected Line" else "Dim $selectedLineCount Lines",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+                if (isDimMode && sessionPointsCount >= 2) {
+                    Button(
+                        onClick = onFinishDimension,
+                        modifier = Modifier.height(34.dp).testTag("dim_auto_place_btn")
+                    ) {
+                        Text("Place Dimension", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (isDimMode && sessionPointsCount > 0) {
+                    TextButton(onClick = onResetDimension, modifier = Modifier.height(34.dp)) {
+                        Text("Reset", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
         }
     }

@@ -566,10 +566,15 @@ object DesktopRenderer {
     }
 
     private fun drawDimText(g2: Graphics2D, label: String, sx: Double, sy: Double, tc: Color, textHeight: Double, zoom: Double) {
-        g2.color = tc
         val px = (textHeight * zoom).toInt().coerceIn(12, 24)
         g2.font = Font(Font.MONOSPACED, Font.BOLD, px)
-        val tw = g2.fontMetrics.stringWidth(label)
+        val fm = g2.fontMetrics
+        val tw = fm.stringWidth(label)
+        val bx = (sx - tw * 0.5 - 5.0).toInt()
+        val by = (sy - fm.ascent - 2.0).toInt()
+        g2.color = Color(11, 16, 23, 210)
+        g2.fillRoundRect(bx, by, tw + 10, fm.height + 4, 6, 6)
+        g2.color = tc
         g2.drawString(label, (sx - tw * 0.5).toFloat(), sy.toFloat())
     }
 

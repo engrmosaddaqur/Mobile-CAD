@@ -31,6 +31,7 @@ import com.example.cad.model.CadLineType
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.DimensionType
+import com.example.cad.model.OsnapType
 import com.example.cad.model.SnapSettings
 import com.example.cad.model.Vec2
 import com.example.cad.model.WorkspaceCustomizationConfig
@@ -783,9 +784,21 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
 
         val snapshotBefore = doc
         val tol = max(1.0, 14.0 / viewport.zoom)
-        val outcome = CadToolExecutor.handlePointTap(activeTool, pt, doc, session, toolConfig, tol)
+        val preferPointOnly = activeSnap?.osnapType == OsnapType.ENDPOINT || activeSnap?.osnapType == OsnapType.INTERSECTION
+        val outcome = CadToolExecutor.handlePointTap(
+            activeTool = activeTool,
+            point = pt,
+            doc = doc,
+            session = session,
+            config = toolConfig,
+            hitToleranceWorld = tol,
+            preferPointOnly = preferPointOnly,
+            spatialIndex = spatialIndex
+        )
         session = outcome.nextSession
-        promptLabel.text = outcome.promptMessage
+        promptLabel.text = outcome.measurement?.let { m ->
+            "${m.title}: ${m.primaryValue} (${m.secondaryDetails})"
+        } ?: outcome.promptMessage
         outcome.updatedDocument?.let { nextDoc ->
             if (outcome.shouldCommitHistory) {
                 undoManager.record(snapshotBefore, outcome.historyLabel ?: activeTool.displayName)
@@ -882,6 +895,27 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                     cur.copy(entities = cur.entities + CadSpline(layerName = cur.currentLayerName, controlPoints = pts), isDirty = true)
                 }
             }
+            ActiveTool.Dimensioning,
+            ActiveTool.Dimension(DimensionType.LINEAR),
+            ActiveTool.Dimension(DimensionType.ALIGNED) -> if (pts.size >= 2) {
+                val p1 = pts[0]
+                val p2 = pts[1]
+                val prefType = (activeTool as? ActiveTool.Dimension)?.type ?: DimensionType.ALIGNED
+                val measurement = com.example.cad.engine.CadDimensioningEngine.measurePointsDistance(p1, p2, doc)
+                val dim = com.example.cad.engine.CadDimensioningEngine.buildDimensionEntity(
+                    p1 = p1,
+                    p2 = p2,
+                    placementPt = null,
+                    doc = doc,
+                    preferredType = prefType,
+                    sourceEntityId = session.targetEntityIds.firstOrNull()
+                )
+                applyDocumentChange("DIM") { cur ->
+                    cur.copy(entities = cur.entities + dim, isDirty = true)
+                }
+                setActiveTool(ActiveTool.Select, "Dimension placed: ${measurement.formattedLength} (${measurement.formattedDetails})")
+                return
+            }
             else -> Unit
         }
         setActiveTool(ActiveTool.Select, "Ready")
@@ -912,6 +946,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             is ActiveTool.Draw -> lastCommandInput = tool.tool.commandName
             is ActiveTool.Modify -> lastCommandInput = tool.tool.commandName
             is ActiveTool.Dimension -> lastCommandInput = tool.type.commandName
+            is ActiveTool.Dimensioning -> lastCommandInput = "DIM"
             is ActiveTool.Measure -> lastCommandInput = tool.tool.commandName
             else -> Unit
         }

@@ -322,12 +322,19 @@ object CadCanvasRenderer {
             )
 
             snapResult?.osnapType?.let { osnap ->
-                drawOsnapMarker(sp, osnap)
+                val isLocked = snapResult.isLocked
+                val markerArgb = osnapMarkerArgb(osnap)
+                drawOsnapMarker(sp, osnap, isLocked = isLocked)
+                val badgeLabel = if (isLocked && snapResult.candidateCount > 1) {
+                    "${osnap.shortCode} (${snapResult.candidateCount})"
+                } else {
+                    osnap.shortCode
+                }
                 drawCanvasLabelBadge(
-                    text = osnap.shortCode,
-                    screenPos = Offset(sp.x + 14f, sp.y + 24f),
-                    bgColor = 0xDD101824.toInt(),
-                    textColor = 0xFFFFB300.toInt()
+                    text = badgeLabel,
+                    screenPos = Offset(sp.x + 15f, sp.y + 25f),
+                    bgColor = 0xE6101824.toInt(),
+                    textColor = markerArgb
                 )
             }
         }
@@ -881,10 +888,23 @@ object CadCanvasRenderer {
             CadTextFont.ROMANS_SERIF -> Typeface.SERIF
         }
         drawIntoCanvas { canvas ->
-            nativeTextPaint.color = textArgb
             nativeTextPaint.typeface = baseFamily
             nativeTextPaint.textAlign = Paint.Align.CENTER
-            nativeTextPaint.textSize = (style.textHeight * viewport.zoom).toFloat().coerceIn(22f, 44f)
+            val textPx = (style.textHeight * viewport.zoom).toFloat().coerceIn(22f, 44f)
+            nativeTextPaint.textSize = textPx
+            val tw = nativeTextPaint.measureText(label)
+            val padH = 10f
+            val padV = 5f
+            badgeBgPaint.color = 0xAA0C131C.toInt()
+            canvas.nativeCanvas.drawRoundRect(
+                screenPos.x - tw * 0.5f - padH,
+                screenPos.y - textPx - padV + 4f,
+                screenPos.x + tw * 0.5f + padH,
+                screenPos.y + padV + 4f,
+                8f, 8f,
+                badgeBgPaint
+            )
+            nativeTextPaint.color = textArgb
             canvas.nativeCanvas.drawText(label, screenPos.x, screenPos.y, nativeTextPaint)
             nativeTextPaint.typeface = Typeface.MONOSPACE
             nativeTextPaint.textAlign = Paint.Align.LEFT
@@ -940,10 +960,23 @@ object CadCanvasRenderer {
         }
     }
 
-    private fun DrawScope.drawOsnapMarker(center: Offset, type: OsnapType) {
-        val c = Color(0xFFFFB300)
-        val s = 9f
-        val stroke = Stroke(width = 2.4f)
+    private fun osnapMarkerArgb(type: OsnapType): Int = when (type) {
+        OsnapType.ENDPOINT -> 0xFF00E676.toInt()      // Emerald green
+        OsnapType.MIDPOINT -> 0xFF00E5FF.toInt()      // Cyan
+        OsnapType.INTERSECTION -> 0xFFFFB300.toInt()  // Amber gold
+        OsnapType.CENTER -> 0xFF82B1FF.toInt()
+        OsnapType.QUADRANT -> 0xFFFF80AB.toInt()
+        else -> 0xFFFFD54F.toInt()
+    }
+
+    private fun DrawScope.drawOsnapMarker(center: Offset, type: OsnapType, isLocked: Boolean = false) {
+        val c = Color(osnapMarkerArgb(type))
+        val s = 10f
+        val stroke = Stroke(width = 2.6f)
+        if (isLocked) {
+            drawCircle(c.copy(alpha = 0.24f), radius = 19f, center = center)
+            drawCircle(c.copy(alpha = 0.85f), radius = 19f, center = center, style = Stroke(width = 1.6f))
+        }
         when (type) {
             OsnapType.ENDPOINT -> drawRect(c, Offset(center.x - s, center.y - s), Size(s * 2, s * 2), style = stroke)
             OsnapType.MIDPOINT -> {
@@ -965,17 +998,17 @@ object CadCanvasRenderer {
                 drawPath(scratchPath, c, style = stroke)
             }
             OsnapType.INTERSECTION -> {
-                drawLine(c, Offset(center.x - s, center.y - s), Offset(center.x + s, center.y + s), strokeWidth = 2.4f)
-                drawLine(c, Offset(center.x - s, center.y + s), Offset(center.x + s, center.y - s), strokeWidth = 2.4f)
+                drawLine(c, Offset(center.x - s, center.y - s), Offset(center.x + s, center.y + s), strokeWidth = 2.8f)
+                drawLine(c, Offset(center.x - s, center.y + s), Offset(center.x + s, center.y - s), strokeWidth = 2.8f)
             }
             OsnapType.PERPENDICULAR -> {
-                drawLine(c, Offset(center.x - s, center.y + s), Offset(center.x + s, center.y + s), strokeWidth = 2.4f)
-                drawLine(c, Offset(center.x - s, center.y - s), Offset(center.x - s, center.y + s), strokeWidth = 2.4f)
+                drawLine(c, Offset(center.x - s, center.y + s), Offset(center.x + s, center.y + s), strokeWidth = 2.6f)
+                drawLine(c, Offset(center.x - s, center.y - s), Offset(center.x - s, center.y + s), strokeWidth = 2.6f)
                 drawRect(c, Offset(center.x - s, center.y), Size(s, s), style = stroke)
             }
             OsnapType.TANGENT -> {
                 drawCircle(c, radius = s * 0.8f, center = center, style = stroke)
-                drawLine(c, Offset(center.x - s, center.y - s * 0.85f), Offset(center.x + s, center.y - s * 0.85f), strokeWidth = 2.4f)
+                drawLine(c, Offset(center.x - s, center.y - s * 0.85f), Offset(center.x + s, center.y - s * 0.85f), strokeWidth = 2.6f)
             }
             OsnapType.NEAREST, OsnapType.EXTENSION -> {
                 drawLine(c, Offset(center.x - s, center.y - s), Offset(center.x + s, center.y - s), strokeWidth = 2.2f)

@@ -1,6 +1,7 @@
 package com.example.cad.engine
 
 import com.example.cad.geometry.CadFormatter
+import com.example.cad.geometry.CadSpatialIndex
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.model.Bounds2D
@@ -173,16 +174,71 @@ object CadToolExecutor {
                 else -> PreviewGeometry()
             }
 
-            is ActiveTool.Dimension -> if (pts.size == 2 && (activeTool.type == DimensionType.LINEAR || activeTool.type == DimensionType.ALIGNED)) {
-                val previewDim = CadDimension(
-                    layerName = "DIMENSIONS",
-                    dimType = activeTool.type,
-                    p1 = pts[0],
-                    p2 = pts[1],
-                    dimLinePoint = cur
-                )
-                PreviewGeometry(entities = listOf(previewDim))
-            } else PreviewGeometry()
+            is ActiveTool.Dimensioning -> when (pts.size) {
+                1 -> {
+                    val m = CadDimensioningEngine.measurePointsDistance(pts[0], cur, doc)
+                    PreviewGeometry(
+                        entities = listOf(
+                            CadLine(layerName = "DIMENSIONS", start = pts[0], end = cur),
+                            CadPoint(layerName = "DIMENSIONS", position = pts[0]),
+                            CadPoint(layerName = "DIMENSIONS", position = cur)
+                        ),
+                        measurementText = "${m.formattedLength}  ∠${String.format(Locale.US, "%.1f°", m.angleDeg)}",
+                        measurementAnchor = cur
+                    )
+                }
+                2 -> {
+                    val previewDim = CadDimensioningEngine.buildDimensionEntity(
+                        p1 = pts[0],
+                        p2 = pts[1],
+                        placementPt = cur,
+                        doc = doc,
+                        preferredType = DimensionType.ALIGNED,
+                        sourceEntityId = session.targetEntityIds.firstOrNull()
+                    )
+                    val v = GeometryEngine.computeDimensionValue(previewDim, doc.dimensionStyle.scaleFactor)
+                    val txt = CadFormatter.formatDimText(doc, previewDim.dimType, v)
+                    PreviewGeometry(
+                        entities = listOf(previewDim),
+                        measurementText = txt,
+                        measurementAnchor = cur
+                    )
+                }
+                else -> PreviewGeometry()
+            }
+
+            is ActiveTool.Dimension -> when {
+                pts.size == 1 && (activeTool.type == DimensionType.LINEAR || activeTool.type == DimensionType.ALIGNED) -> {
+                    val m = CadDimensioningEngine.measurePointsDistance(pts[0], cur, doc)
+                    PreviewGeometry(
+                        entities = listOf(
+                            CadLine(layerName = "DIMENSIONS", start = pts[0], end = cur),
+                            CadPoint(layerName = "DIMENSIONS", position = pts[0]),
+                            CadPoint(layerName = "DIMENSIONS", position = cur)
+                        ),
+                        measurementText = "${m.formattedLength}  ∠${String.format(Locale.US, "%.1f°", m.angleDeg)}",
+                        measurementAnchor = cur
+                    )
+                }
+                pts.size == 2 && (activeTool.type == DimensionType.LINEAR || activeTool.type == DimensionType.ALIGNED) -> {
+                    val previewDim = CadDimension(
+                        layerName = "DIMENSIONS",
+                        dimType = activeTool.type,
+                        p1 = pts[0],
+                        p2 = pts[1],
+                        dimLinePoint = cur,
+                        associatedEntityIds = session.targetEntityIds.take(1)
+                    )
+                    val v = GeometryEngine.computeDimensionValue(previewDim, doc.dimensionStyle.scaleFactor)
+                    val txt = CadFormatter.formatDimText(doc, previewDim.dimType, v)
+                    PreviewGeometry(
+                        entities = listOf(previewDim),
+                        measurementText = txt,
+                        measurementAnchor = cur
+                    )
+                }
+                else -> PreviewGeometry()
+            }
 
             is ActiveTool.Measure -> when (activeTool.tool) {
                 MeasureTool.DISTANCE -> if (pts.size == 1) {
@@ -209,7 +265,9 @@ object CadToolExecutor {
         doc: CadDocument,
         session: ToolSession,
         config: ToolNumericConfig,
-        hitToleranceWorld: Double
+        hitToleranceWorld: Double,
+        preferPointOnly: Boolean = false,
+        spatialIndex: CadSpatialIndex? = null
     ): ToolStepOutcome {
         val visibleLayers = doc.layers.filter { it.isOn && !it.isFrozen }.map { it.name }.toSet()
         val lockedLayers = doc.layers.filter { it.isLocked }.map { it.name }.toSet()
@@ -217,7 +275,18 @@ object CadToolExecutor {
         val rawOutcome = when (activeTool) {
             is ActiveTool.Draw -> handleDrawTap(activeTool.tool, point, doc, session, config)
             is ActiveTool.Modify -> handleModifyTap(activeTool.tool, point, doc, session, config, visibleLayers, lockedLayers, hitToleranceWorld)
-            is ActiveTool.Dimension -> handleDimensionTap(activeTool.type, point, doc, session, visibleLayers, hitToleranceWorld)
+            is ActiveTool.Dimensioning -> handleSmartLineOrPointDimensionTap(
+                toolLabel = "DIM",
+                dimType = DimensionType.ALIGNED,
+                pt = point,
+                doc = doc,
+                session = session,
+                visibleLayers = visibleLayers,
+                tol = hitToleranceWorld,
+                preferPointOnly = preferPointOnly,
+                spatialIndex = spatialIndex
+            )
+            is ActiveTool.Dimension -> handleDimensionTap(activeTool.type, point, doc, session, visibleLayers, hitToleranceWorld, preferPointOnly, spatialIndex)
             is ActiveTool.Measure -> handleMeasureTap(activeTool.tool, point, doc, session, visibleLayers, hitToleranceWorld)
             else -> ToolStepOutcome(nextSession = session, promptMessage = "Ready")
         }
@@ -679,31 +748,118 @@ object CadToolExecutor {
         }
     }
 
+    private fun handleSmartLineOrPointDimensionTap(
+        toolLabel: String,
+        dimType: DimensionType,
+        pt: Vec2,
+        doc: CadDocument,
+        session: ToolSession,
+        visibleLayers: Set<String>,
+        tol: Double,
+        preferPointOnly: Boolean,
+        spatialIndex: CadSpatialIndex?
+    ): ToolStepOutcome {
+        val pts = session.collectedPoints
+        return when (pts.size) {
+            0 -> {
+                val lineHit = if (!preferPointOnly) {
+                    CadDimensioningEngine.findLineOrSegmentAt(pt, doc, visibleLayers, tol, spatialIndex)
+                } else null
+                if (lineHit != null) {
+                    val m = CadDimensioningEngine.measureSegment(
+                        p1 = lineHit.start,
+                        p2 = lineHit.end,
+                        doc = doc,
+                        sourceEntityId = lineHit.entityId,
+                        isFromLineEntity = true
+                    )
+                    val title = if (lineHit.isPolylineSegment) "Segment Length" else "Line Length"
+                    ToolStepOutcome(
+                        nextSession = session.copy(
+                            collectedPoints = listOf(lineHit.start, lineHit.end),
+                            targetEntityIds = listOf(lineHit.entityId)
+                        ),
+                        promptMessage = "$toolLabel: Line length = ${m.formattedLength} — Tap offset point to place dimension (or Done)",
+                        measurement = CadDimensioningEngine.toReadout(
+                            measurement = m,
+                            titleOverride = title,
+                            extraHint = "Tap canvas to place or Done"
+                        )
+                    )
+                } else {
+                    ToolStepOutcome(
+                        nextSession = session.copy(collectedPoints = listOf(pt), targetEntityIds = emptyList()),
+                        promptMessage = "$toolLabel: Specify second point (or tap a line directly)"
+                    )
+                }
+            }
+            1 -> {
+                val m = CadDimensioningEngine.measurePointsDistance(pts[0], pt, doc)
+                ToolStepOutcome(
+                    nextSession = session.copy(collectedPoints = listOf(pts[0], pt), targetEntityIds = emptyList()),
+                    promptMessage = "$toolLabel: Distance = ${m.formattedLength} — Tap dimension line placement (or Done)",
+                    measurement = CadDimensioningEngine.toReadout(
+                        measurement = m,
+                        titleOverride = "Point-to-Point Distance",
+                        extraHint = "Tap canvas to place or Done"
+                    )
+                )
+            }
+            else -> {
+                val dim = CadDimensioningEngine.buildDimensionEntity(
+                    p1 = pts[0],
+                    p2 = pts[1],
+                    placementPt = pt,
+                    doc = doc,
+                    preferredType = dimType,
+                    sourceEntityId = session.targetEntityIds.firstOrNull()
+                )
+                val v = GeometryEngine.computeDimensionValue(dim, doc.dimensionStyle.scaleFactor)
+                val txt = CadFormatter.formatDimText(doc, dim.dimType, v)
+                val m = CadDimensioningEngine.measureSegment(
+                    p1 = pts[0],
+                    p2 = pts[1],
+                    doc = doc,
+                    sourceEntityId = session.targetEntityIds.firstOrNull(),
+                    isFromLineEntity = session.targetEntityIds.isNotEmpty()
+                )
+                ToolStepOutcome(
+                    updatedDocument = doc.copy(entities = doc.entities + dim, isDirty = true),
+                    nextSession = ToolSession(lastBaselineOrigin = pts[0], lastContinueEnd = pts[1]),
+                    promptMessage = "$toolLabel: Placed $txt",
+                    measurement = CadDimensioningEngine.toReadout(
+                        measurement = m,
+                        extraHint = "Placed: $txt"
+                    ),
+                    shouldCommitHistory = true
+                )
+            }
+        }
+    }
+
     private fun handleDimensionTap(
         type: DimensionType,
         pt: Vec2,
         doc: CadDocument,
         session: ToolSession,
         visibleLayers: Set<String>,
-        tol: Double
+        tol: Double,
+        preferPointOnly: Boolean = false,
+        spatialIndex: CadSpatialIndex? = null
     ): ToolStepOutcome {
         val pts = session.collectedPoints
         return when (type) {
-            DimensionType.LINEAR, DimensionType.ALIGNED -> when (pts.size) {
-                0 -> ToolStepOutcome(nextSession = session.copy(collectedPoints = listOf(pt)), promptMessage = "${type.commandName}: Specify second extension origin")
-                1 -> ToolStepOutcome(nextSession = session.copy(collectedPoints = pts + pt), promptMessage = "${type.commandName}: Tap dimension line placement")
-                else -> {
-                    val dim = CadDimension(layerName = "DIMENSIONS", dimType = type, p1 = pts[0], p2 = pts[1], dimLinePoint = pt)
-                    val v = GeometryEngine.computeDimensionValue(dim, doc.dimensionStyle.scaleFactor)
-                    val txt = CadFormatter.formatDimText(doc, type, v)
-                    ToolStepOutcome(
-                        updatedDocument = doc.copy(entities = doc.entities + dim, isDirty = true),
-                        nextSession = ToolSession(lastBaselineOrigin = pts[0], lastContinueEnd = pts[1]),
-                        promptMessage = "${type.commandName}: Placed $txt",
-                        shouldCommitHistory = true
-                    )
-                }
-            }
+            DimensionType.LINEAR, DimensionType.ALIGNED -> handleSmartLineOrPointDimensionTap(
+                toolLabel = type.commandName,
+                dimType = type,
+                pt = pt,
+                doc = doc,
+                session = session,
+                visibleLayers = visibleLayers,
+                tol = tol,
+                preferPointOnly = preferPointOnly,
+                spatialIndex = spatialIndex
+            )
             DimensionType.CONTINUE -> {
                 val prevEnd = session.lastContinueEnd ?: doc.entities.filterIsInstance<CadDimension>().lastOrNull()?.p2
                 if (prevEnd == null) {

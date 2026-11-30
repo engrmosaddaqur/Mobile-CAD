@@ -35,6 +35,7 @@ sourceSets {
                 "com/example/cad/engine/LayerManagerService.kt",
                 "com/example/cad/engine/CommandProcessor.kt",
                 "com/example/cad/engine/ToolModels.kt",
+                "com/example/cad/engine/CadDimensioningEngine.kt",
                 "com/example/cad/engine/CadToolExecutor.kt"
             )
         }

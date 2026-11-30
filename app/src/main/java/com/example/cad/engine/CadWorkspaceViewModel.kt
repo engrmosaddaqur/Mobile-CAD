@@ -8,8 +8,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.cad.geometry.CadSpatialIndex
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
+import com.example.cad.geometry.SnapCandidate
 import com.example.cad.geometry.SnapEngine
 import com.example.cad.geometry.SnapResult
+import com.example.cad.geometry.TouchSnapResolution
 import com.example.cad.io.ExportConfig
 import com.example.cad.io.ExportFormat
 import com.example.cad.io.SampleDrawings
@@ -64,6 +66,11 @@ data class CadWorkspaceUiState(
     val session: ToolSession = ToolSession(),
     val cursorWorld: Vec2? = null,
     val snapResult: SnapResult? = null,
+    val lockedSnap: SnapResult? = null,
+    val snapCandidates: List<SnapCandidate> = emptyList(),
+    val snapCycleIndex: Int = 0,
+    val isTouchSnapSliding: Boolean = false,
+    val canvasDensity: Float = 2.5f,
     val rectSelectionDrag: Pair<Vec2, Vec2>? = null,
     val measurement: MeasurementReadout? = null,
     val commandPrompt: String = "Ready — Select a tool or type a command (LINE, CIRCLE, MOVE...)",
@@ -111,7 +118,7 @@ data class CadWorkspaceUiState(
         get() = CadToolExecutor.buildPreview(
             activeTool = activeTool,
             session = session,
-            cursorWorld = snapResult?.point ?: cursorWorld,
+            cursorWorld = lockedSnap?.point ?: snapResult?.point ?: cursorWorld,
             doc = document,
             config = toolConfig,
             rectSelectionDrag = rectSelectionDrag
@@ -300,14 +307,13 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun onPinchOrPan(panDelta: Offset, zoomFactor: Float, centroid: Offset) {
         _uiState.update { state ->
             val touch = state.customization.touchGestures
-            var vp = state.viewport
-            if (kotlin.math.abs(zoomFactor - 1f) > 0.001f) {
-                val adjFactor = 1.0 + (zoomFactor - 1.0) * touch.pinchZoomSensitivity.toDouble()
-                vp = vp.zoomAtScreenPoint(adjFactor.coerceIn(0.4, 2.5), centroid)
-            }
-            if (panDelta != Offset.Zero) {
-                vp = vp.panByScreenDelta(panDelta * touch.panSensitivity)
-            }
+            val vp = state.viewport.applyPinchAndPan(
+                panDelta = panDelta,
+                zoomFactor = zoomFactor,
+                centroid = centroid,
+                zoomSensitivity = touch.pinchZoomSensitivity,
+                panSensitivity = touch.panSensitivity
+            )
             state.copy(viewport = vp)
         }
     }
@@ -320,8 +326,18 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun onMouseWheelZoom(scrollY: Float, pointerScreen: Offset) {
-        val factor = if (scrollY > 0f) 1.15 else 1.0 / 1.15
+        val sens = _uiState.value.customization.touchGestures.pinchZoomSensitivity.toDouble().coerceIn(0.4, 2.5)
+        val step = kotlin.math.exp(kotlin.math.ln(1.15) * sens)
+        val factor = if (scrollY > 0f) step else 1.0 / step
         _uiState.update { it.copy(viewport = it.viewport.zoomAtScreenPoint(factor, pointerScreen)) }
+    }
+
+    fun zoomInStep() {
+        _uiState.update { it.copy(viewport = it.viewport.zoomStepAtCenter(1.35)) }
+    }
+
+    fun zoomOutStep() {
+        _uiState.update { it.copy(viewport = it.viewport.zoomStepAtCenter(1.0 / 1.35)) }
     }
 
     fun zoomExtents() {
@@ -348,18 +364,83 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update { it.copy(viewport = it.viewport.zoomPrevious()) }
     }
 
+    fun onCanvasDensityChanged(density: Float) {
+        val clamped = density.coerceIn(1.0f, 4.5f)
+        if (kotlin.math.abs(_uiState.value.canvasDensity - clamped) > 0.05f) {
+            _uiState.update { it.copy(canvasDensity = clamped) }
+        }
+    }
+
+    fun toggleLockCurrentSnap() {
+        _uiState.update { state ->
+            if (state.lockedSnap != null) {
+                state.copy(
+                    lockedSnap = null,
+                    commandPrompt = "Snap target unlocked"
+                )
+            } else {
+                val target = state.snapResult?.takeIf { it.osnapType != null }
+                if (target != null) {
+                    val pinned = target.copy(isLocked = true)
+                    state.copy(
+                        lockedSnap = pinned,
+                        snapResult = pinned,
+                        cursorWorld = pinned.point,
+                        commandPrompt = "Locked onto ${pinned.osnapType!!.label} — Tap canvas to place point"
+                    )
+                } else {
+                    state.copy(commandPrompt = "Move near an Endpoint, Midpoint, or Intersection to lock snap")
+                }
+            }
+        }
+    }
+
+    fun clearSnapLock() {
+        _uiState.update { it.copy(lockedSnap = null, snapCycleIndex = 0) }
+    }
+
+    fun cycleSnapCandidate() {
+        _uiState.update { state ->
+            val raw = state.cursorWorld ?: return@update state
+            val nextIndex = state.snapCycleIndex + 1
+            val res = computeTouchSnapResolution(
+                raw = raw,
+                state = state.copy(lockedSnap = null, snapCycleIndex = nextIndex),
+                isTouchInput = true
+            )
+            state.copy(
+                lockedSnap = if (res.snap.osnapType != null) res.snap.copy(isLocked = true) else null,
+                snapResult = res.snap,
+                snapCandidates = res.candidates,
+                snapCycleIndex = nextIndex,
+                cursorWorld = res.snap.point,
+                commandPrompt = res.snap.osnapType?.let { "Snapped to ${it.label} (${res.candidates.size} nearby)" }
+                    ?: "No overlapping snap targets nearby"
+            )
+        }
+    }
+
     fun onPointerHover(screenPos: Offset) {
         _uiState.update { state ->
             val raw = state.viewport.screenToWorld(screenPos)
-            val snap = computeSnap(raw, state)
-            state.copy(cursorWorld = snap.point, snapResult = snap)
+            val res = computeTouchSnapResolution(raw, state, isTouchInput = false)
+            state.copy(
+                cursorWorld = res.snap.point,
+                snapResult = res.snap,
+                snapCandidates = res.candidates
+            )
         }
     }
 
     fun onCanvasTap(screenPos: Offset) {
         val state = _uiState.value
         val raw = state.viewport.screenToWorld(screenPos)
-        val tol = 26.0 / state.viewport.zoom
+        val tol = SnapEngine.computeTouchSnapToleranceWorld(
+            snapAperturePx = state.snapSettings.snapAperturePx,
+            density = state.canvasDensity,
+            zoom = state.viewport.zoom,
+            isTouchInput = true
+        )
 
         if (state.activeTool is ActiveTool.Select || state.activeTool is ActiveTool.RectSelect) {
             val visibleLayers = state.document.layers.filter { it.isOn && !it.isFrozen }.map { it.name }.toSet()
@@ -374,6 +455,8 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 it.copy(
                     document = nextDoc,
                     cursorWorld = raw,
+                    lockedSnap = null,
+                    snapCycleIndex = 0,
                     commandPrompt = if (hit != null) "Selected $selCount object(s) [${hit.layerName}]" else "Tap entity to select or drag Window/Crossing box"
                 )
             }
@@ -383,25 +466,41 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
 
         if (state.activeTool is ActiveTool.Pan || state.activeTool is ActiveTool.ZoomWindow) return
 
-        val snap = computeSnap(raw, state)
+        val snap = state.lockedSnap ?: computeTouchSnapResolution(raw, state, isTouchInput = true).snap
+        commitSnappedToolPoint(snap, state)
+    }
+
+    private fun commitSnappedToolPoint(snap: SnapResult, state: CadWorkspaceUiState) {
+        val tol = SnapEngine.computeTouchSnapToleranceWorld(
+            snapAperturePx = state.snapSettings.snapAperturePx,
+            density = state.canvasDensity,
+            zoom = state.viewport.zoom,
+            isTouchInput = true
+        )
         if (state.activeTool is ActiveTool.Draw && state.activeTool.tool == DrawTool.TEXT) {
             _uiState.update {
                 it.copy(
                     pendingTextInsertAt = snap.point,
                     cursorWorld = snap.point,
                     snapResult = snap,
+                    lockedSnap = null,
+                    snapCycleIndex = 0,
+                    isTouchSnapSliding = false,
                     commandPrompt = "TEXT: Enter text content and style in dialog"
                 )
             }
             return
         }
+        val preferPointOnly = snap.osnapType == OsnapType.ENDPOINT || snap.osnapType == OsnapType.INTERSECTION
         val outcome = CadToolExecutor.handlePointTap(
             activeTool = state.activeTool,
             point = snap.point,
             doc = state.document,
             session = state.session,
             config = state.toolConfig,
-            hitToleranceWorld = tol
+            hitToleranceWorld = tol,
+            preferPointOnly = preferPointOnly,
+            spatialIndex = state.spatialIndex
         )
         applyToolOutcome(outcome, snap)
     }
@@ -449,11 +548,26 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         commitDocChange(nextDoc, "Placed text \"$clean\"")
     }
 
+    private fun isTouchPointPlacementTool(tool: ActiveTool): Boolean = when (tool) {
+        is ActiveTool.Draw -> true
+        is ActiveTool.Dimensioning -> true
+        is ActiveTool.Dimension -> true
+        is ActiveTool.Measure -> true
+        is ActiveTool.Modify -> !tool.tool.isImmediateAction
+        else -> false
+    }
+
     fun onSingleFingerDragStart(screenPos: Offset) {
         val state = _uiState.value
         val raw = state.viewport.screenToWorld(screenPos)
         if (state.activeTool is ActiveTool.Select) {
-            val gripTol = 24.0 / state.viewport.zoom
+            val gripTol = SnapEngine.computeTouchSnapToleranceWorld(
+                snapAperturePx = 24f,
+                density = state.canvasDensity,
+                zoom = state.viewport.zoom,
+                isTouchInput = true,
+                touchScale = 1.1f
+            )
             // Check if dragging an object grip on any selected entity
             for (entity in state.selectedEntities) {
                 val grips = GeometryOperations.gripsOf(entity)
@@ -470,6 +584,17 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             }
         } else if (state.activeTool is ActiveTool.ZoomWindow || state.activeTool is ActiveTool.RectSelect) {
             _uiState.update { it.copy(rectSelectionDrag = raw to raw) }
+        } else if (isTouchPointPlacementTool(state.activeTool)) {
+            val res = computeTouchSnapResolution(raw, state.copy(snapCycleIndex = 0), isTouchInput = true)
+            _uiState.update {
+                it.copy(
+                    isTouchSnapSliding = true,
+                    snapCycleIndex = 0,
+                    cursorWorld = res.snap.point,
+                    snapResult = res.snap,
+                    snapCandidates = res.candidates
+                )
+            }
         }
     }
 
@@ -482,12 +607,20 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         val raw = state.viewport.screenToWorld(screenPos)
         val dragging = state.session.draggingGrip
         if (dragging != null) {
-            val snap = computeSnap(raw, state)
+            val res = computeTouchSnapResolution(raw, state, isTouchInput = true)
+            val snap = res.snap
             val updated = state.document.entities.map { e ->
                 if (e.id == dragging.first) GeometryOperations.moveGrip(e, dragging.second, snap.point) else e
             }
             val synced = GeometryOperations.updateAssociativeDimensions(updated)
-            _uiState.update { it.copy(document = it.document.copy(entities = synced, isDirty = true), cursorWorld = snap.point, snapResult = snap) }
+            _uiState.update {
+                it.copy(
+                    document = it.document.copy(entities = synced, isDirty = true),
+                    cursorWorld = snap.point,
+                    snapResult = snap,
+                    snapCandidates = res.candidates
+                )
+            }
             return
         }
         if (state.activeTool is ActiveTool.Select && state.customization.touchGestures.oneFingerPanInSelectMode) {
@@ -498,11 +631,19 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         if (rect != null) {
             _uiState.update { it.copy(rectSelectionDrag = rect.first to raw, cursorWorld = raw) }
         } else {
-            onPointerHover(screenPos)
+            val res = computeTouchSnapResolution(raw, state, isTouchInput = true)
+            _uiState.update {
+                it.copy(
+                    cursorWorld = res.snap.point,
+                    snapResult = res.snap,
+                    snapCandidates = res.candidates,
+                    isTouchSnapSliding = isTouchPointPlacementTool(state.activeTool) || state.isTouchSnapSliding
+                )
+            }
         }
     }
 
-    fun onSingleFingerDragEnd() {
+    fun onSingleFingerDragEnd(cancelled: Boolean = false) {
         val state = _uiState.value
         if (state.session.draggingGrip != null) {
             val startDoc = pendingGripDragStartDoc
@@ -514,10 +655,23 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             _uiState.update {
                 it.withUndoState().copy(
                     session = it.session.copy(draggingGrip = null),
+                    isTouchSnapSliding = false,
                     commandPrompt = "Grip edited"
                 )
             }
             scheduleSpatialIndexRebuild(state.document)
+            return
+        }
+        if (state.isTouchSnapSliding && isTouchPointPlacementTool(state.activeTool)) {
+            _uiState.update { it.copy(isTouchSnapSliding = false) }
+            if (cancelled) {
+                _uiState.update { it.copy(commandPrompt = "Touch placement cancelled") }
+                return
+            }
+            val finalSnap = state.lockedSnap ?: state.snapResult ?: state.cursorWorld?.let { SnapResult(it) }
+            if (finalSnap != null) {
+                commitSnappedToolPoint(finalSnap, state)
+            }
             return
         }
         val rect = state.rectSelectionDrag ?: return
@@ -564,6 +718,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             is ActiveTool.Draw -> tool.tool.commandName
             is ActiveTool.Modify -> tool.tool.commandName
             is ActiveTool.Dimension -> tool.type.commandName
+            is ActiveTool.Dimensioning -> "DIM"
             is ActiveTool.Measure -> tool.tool.commandName
             else -> null
         }
@@ -572,8 +727,12 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 activeTool = tool,
                 session = ToolSession(),
                 rectSelectionDrag = null,
+                lockedSnap = null,
+                snapCandidates = emptyList(),
+                snapCycleIndex = 0,
+                isTouchSnapSliding = false,
                 lastCommandInput = remembered ?: it.lastCommandInput,
-                commandPrompt = "${tool.displayName}: Tap canvas or enter coordinates"
+                commandPrompt = "${tool.displayName}: Tap or slide finger to snap"
             )
         }
     }
@@ -675,6 +834,66 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 }
                 else -> Unit
             }
+            is ActiveTool.Dimensioning -> if (pts.size >= 2) {
+                val dim = CadDimensioningEngine.buildDimensionEntity(
+                    p1 = pts[0],
+                    p2 = pts[1],
+                    placementPt = null,
+                    doc = doc,
+                    preferredType = DimensionType.ALIGNED,
+                    sourceEntityId = state.session.targetEntityIds.firstOrNull()
+                )
+                val m = CadDimensioningEngine.measureSegment(
+                    p1 = pts[0],
+                    p2 = pts[1],
+                    doc = doc,
+                    sourceEntityId = state.session.targetEntityIds.firstOrNull(),
+                    isFromLineEntity = state.session.targetEntityIds.isNotEmpty()
+                )
+                pushUndoSnapshot(doc, "Dimension (${m.formattedLength})")
+                _uiState.update {
+                    it.copy(
+                        activeTool = ActiveTool.Select,
+                        session = ToolSession(lastBaselineOrigin = pts[0], lastContinueEnd = pts[1]),
+                        measurement = CadDimensioningEngine.toReadout(m, extraHint = "Placed: ${m.formattedLength}")
+                    )
+                }
+                commitDocChange(
+                    doc.copy(entities = doc.entities + dim, isDirty = true),
+                    "Placed dimension (${m.formattedLength})"
+                )
+                return
+            }
+            is ActiveTool.Dimension -> if (pts.size >= 2 && (active.type == DimensionType.LINEAR || active.type == DimensionType.ALIGNED)) {
+                val dim = CadDimensioningEngine.buildDimensionEntity(
+                    p1 = pts[0],
+                    p2 = pts[1],
+                    placementPt = null,
+                    doc = doc,
+                    preferredType = active.type,
+                    sourceEntityId = state.session.targetEntityIds.firstOrNull()
+                )
+                val m = CadDimensioningEngine.measureSegment(
+                    p1 = pts[0],
+                    p2 = pts[1],
+                    doc = doc,
+                    sourceEntityId = state.session.targetEntityIds.firstOrNull(),
+                    isFromLineEntity = state.session.targetEntityIds.isNotEmpty()
+                )
+                pushUndoSnapshot(doc, "${active.type.commandName} (${m.formattedLength})")
+                _uiState.update {
+                    it.copy(
+                        activeTool = ActiveTool.Select,
+                        session = ToolSession(lastBaselineOrigin = pts[0], lastContinueEnd = pts[1]),
+                        measurement = CadDimensioningEngine.toReadout(m, extraHint = "Placed: ${m.formattedLength}")
+                    )
+                }
+                commitDocChange(
+                    doc.copy(entities = doc.entities + dim, isDirty = true),
+                    "Placed ${active.type.commandName} (${m.formattedLength})"
+                )
+                return
+            }
             else -> Unit
         }
         _uiState.update {
@@ -685,6 +904,51 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 commandPrompt = "Ready"
             )
         }
+    }
+
+    fun dimensionSelectedLines() {
+        val state = _uiState.value
+        val doc = state.document
+        val selectedLines = doc.entities.filterIsInstance<CadLine>().filter { it.isSelected }
+        if (selectedLines.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    activeTool = ActiveTool.Dimensioning,
+                    session = ToolSession(),
+                    commandPrompt = "DIM: Tap any line to measure its length or tap two points"
+                )
+            }
+            return
+        }
+        pushUndoSnapshot(doc, "Dimension ${selectedLines.size} Line(s)")
+        val dims = selectedLines.map { line ->
+            CadDimensioningEngine.buildDimensionEntity(
+                p1 = line.start,
+                p2 = line.end,
+                placementPt = null,
+                doc = doc,
+                preferredType = DimensionType.ALIGNED,
+                sourceEntityId = line.id
+            )
+        }
+        val firstM = CadDimensioningEngine.measureLineLength(selectedLines.first(), doc)
+        val readout = if (selectedLines.size == 1) {
+            CadDimensioningEngine.toReadout(firstM, titleOverride = "Line Length", extraHint = "Associative dimension added")
+        } else {
+            val totalLen = selectedLines.sumOf { CadDimensioningEngine.measureLineLength(it, doc).length }
+            val totalFmt = com.example.cad.geometry.CadFormatter.formatLength(
+                totalLen,
+                doc.units,
+                doc.unitFormat,
+                doc.dimensionStyle.decimalPrecision.coerceIn(0, 6)
+            )
+            MeasurementReadout("Selected Lines (${selectedLines.size})", totalFmt, "First line: ${firstM.formattedLength}")
+        }
+        _uiState.update { it.copy(measurement = readout) }
+        commitDocChange(
+            doc.copy(entities = doc.entities + dims, isDirty = true),
+            "Dimensioned ${dims.size} selected line(s)"
+        )
     }
 
     private fun executeImmediateModify(tool: ModifyTool) {
@@ -914,6 +1178,9 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 session = outcome.nextSession,
                 cursorWorld = snap.point,
                 snapResult = snap,
+                lockedSnap = null,
+                snapCycleIndex = 0,
+                isTouchSnapSliding = false,
                 measurement = outcome.measurement ?: it.measurement,
                 commandPrompt = outcome.promptMessage,
                 activeTool = if (outcome.resetToSelect) ActiveTool.Select else it.activeTool
@@ -1421,10 +1688,19 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun dismissErrorDialog() = _uiState.update { it.copy(errorDialogPair = null) }
     fun clearMeasurement() = _uiState.update { it.copy(measurement = null) }
 
-    private fun computeSnap(raw: Vec2, state: CadWorkspaceUiState): SnapResult {
+    private fun computeTouchSnapResolution(
+        raw: Vec2,
+        state: CadWorkspaceUiState,
+        isTouchInput: Boolean
+    ): TouchSnapResolution {
         val visibleLayers = state.document.layers.filter { it.isOn && !it.isFrozen }.map { it.name }.toSet()
-        val tolWorld = state.snapSettings.snapAperturePx.toDouble() / max(0.05, state.viewport.zoom)
-        return SnapEngine.resolveSnap(
+        val tolWorld = SnapEngine.computeTouchSnapToleranceWorld(
+            snapAperturePx = state.snapSettings.snapAperturePx,
+            density = state.canvasDensity,
+            zoom = state.viewport.zoom,
+            isTouchInput = isTouchInput
+        )
+        return SnapEngine.resolveTouchSnap(
             rawWorldPoint = raw,
             anchorPoint = state.session.collectedPoints.lastOrNull(),
             entities = state.document.entities,
@@ -1432,9 +1708,15 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             visibleLayerNames = visibleLayers,
             snapSettings = state.snapSettings,
             snapToleranceWorld = tolWorld,
-            spatialIndex = state.spatialIndex
+            spatialIndex = state.spatialIndex,
+            previousSnap = state.snapResult,
+            lockedSnap = state.lockedSnap,
+            candidateCycleIndex = state.snapCycleIndex
         )
     }
+
+    private fun computeSnap(raw: Vec2, state: CadWorkspaceUiState): SnapResult =
+        computeTouchSnapResolution(raw, state, isTouchInput = false).snap
 
     private fun appendHistory(msg: String, isError: Boolean = false, isCommand: Boolean = false) {
         _uiState.update {

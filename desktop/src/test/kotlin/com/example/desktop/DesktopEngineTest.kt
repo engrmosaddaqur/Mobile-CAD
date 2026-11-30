@@ -1,10 +1,15 @@
 package com.example.desktop
 
+import com.example.cad.engine.ActiveTool
+import com.example.cad.engine.CadToolExecutor
 import com.example.cad.engine.CommandProcessor
 import com.example.cad.engine.LayerManagerService
 import com.example.cad.engine.ParsedCliInput
+import com.example.cad.engine.ToolNumericConfig
+import com.example.cad.engine.ToolSession
 import com.example.cad.engine.UndoRedoManager
 import com.example.cad.geometry.CadFormatter
+import com.example.cad.geometry.CadSpatialIndex
 import com.example.cad.io.DxfParser
 import com.example.cad.io.DxfWriter
 import com.example.cad.io.ExportBackgroundMode
@@ -61,6 +66,18 @@ class DesktopEngineTest {
         assertEquals(pWorld.x, pAfter.x, 1e-6)
         assertEquals(pWorld.y, pAfter.y, 1e-6)
         assertEquals(4.0, vpZoomed.zoomPrevious().zoom, 1e-6)
+
+        val centroidX = 280.0
+        val centroidY = 220.0
+        val beforePinch = vp0.screenToWorld(centroidX, centroidY)
+        val pinched = vp0.applyPinchAndPan(0.0, 0.0, 2.0, centroidX, centroidY, zoomSensitivity = 1.0, panSensitivity = 1.0)
+        val afterPinch = pinched.screenToWorld(centroidX, centroidY)
+        assertEquals(beforePinch.x, afterPinch.x, 1e-6)
+        assertEquals(beforePinch.y, afterPinch.y, 1e-6)
+        assertEquals(8.0, pinched.zoom, 1e-6)
+        val m = pinched.forwardMatrix()
+        assertEquals(8.0, m.scaleX, 1e-6)
+        assertEquals(-8.0, m.scaleY, 1e-6)
     }
 
     @Test
@@ -201,5 +218,19 @@ class DesktopEngineTest {
             tmpPdf.delete()
             tmpPng.delete()
         }
+
+        // Verify ActiveTool.Dimensioning on Desktop shared engine
+        val dimDoc = doc.copy(entities = doc.entities + com.example.cad.model.CadEntity.CadLine(layerName = "0", start = Vec2.ZERO, end = Vec2(12.0, 16.0)))
+        val dimOutcome = CadToolExecutor.handlePointTap(
+            activeTool = ActiveTool.Dimensioning,
+            point = Vec2(6.0, 8.0),
+            doc = dimDoc,
+            session = ToolSession(),
+            config = ToolNumericConfig(),
+            hitToleranceWorld = 2.0,
+            spatialIndex = CadSpatialIndex.build(dimDoc.entities, dimDoc.blocks)
+        )
+        assertNotNull(dimOutcome.measurement)
+        assertTrue(dimOutcome.measurement!!.primaryValue.startsWith("20"))
     }
 }

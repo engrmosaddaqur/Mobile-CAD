@@ -67,6 +67,7 @@ sealed class ActiveTool {
     data object RectSelect : ActiveTool()
     data class Draw(val tool: DrawTool) : ActiveTool()
     data class Modify(val tool: ModifyTool) : ActiveTool()
+    data object Dimensioning : ActiveTool()
     data class Dimension(val type: DimensionType) : ActiveTool()
     data class Measure(val tool: MeasureTool) : ActiveTool()
 
@@ -78,6 +79,7 @@ sealed class ActiveTool {
             RectSelect -> "WINDOW/CROSSING SELECT"
             is Draw -> tool.commandName
             is Modify -> tool.commandName
+            Dimensioning -> "DIM"
             is Dimension -> type.commandName
             is Measure -> tool.commandName
         }

@@ -465,6 +465,11 @@ fun CadWorkspaceScreen(
                         onSingleDragStart = viewModel::onSingleFingerDragStart,
                         onSingleDrag = viewModel::onSingleFingerDrag,
                         onSingleDragEnd = viewModel::onSingleFingerDragEnd,
+                        onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
+                        onToggleSnapLock = viewModel::toggleLockCurrentSnap,
+                        onCycleSnapCandidate = viewModel::cycleSnapCandidate,
+                        onZoomIn = viewModel::zoomInStep,
+                        onZoomOut = viewModel::zoomOutStep,
                         onZoomExtents = viewModel::zoomExtents,
                         onZoomAll = viewModel::zoomAll,
                         onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
@@ -472,7 +477,8 @@ fun CadWorkspaceScreen(
                         onTogglePanTool = {
                             val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
                             viewModel.selectTool(next)
-                        }
+                        },
+                        onClearMeasurement = viewModel::clearMeasurement
                     )
                     // Floating Clean-Screen Exit & Quick Actions Pill
                     Surface(
@@ -542,6 +548,11 @@ fun CadWorkspaceScreen(
                             onSingleDragStart = viewModel::onSingleFingerDragStart,
                             onSingleDrag = viewModel::onSingleFingerDrag,
                             onSingleDragEnd = viewModel::onSingleFingerDragEnd,
+                            onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
+                            onToggleSnapLock = viewModel::toggleLockCurrentSnap,
+                            onCycleSnapCandidate = viewModel::cycleSnapCandidate,
+                            onZoomIn = viewModel::zoomInStep,
+                            onZoomOut = viewModel::zoomOutStep,
                             onZoomExtents = viewModel::zoomExtents,
                             onZoomAll = viewModel::zoomAll,
                             onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
@@ -549,7 +560,8 @@ fun CadWorkspaceScreen(
                             onTogglePanTool = {
                                 val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
                                 viewModel.selectTool(next)
-                            }
+                            },
+                            onClearMeasurement = viewModel::clearMeasurement
                         )
                     }
                     // Side tool strip in landscape for spacious drafting
@@ -595,6 +607,11 @@ fun CadWorkspaceScreen(
                         onSingleDragStart = viewModel::onSingleFingerDragStart,
                         onSingleDrag = viewModel::onSingleFingerDrag,
                         onSingleDragEnd = viewModel::onSingleFingerDragEnd,
+                        onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
+                        onToggleSnapLock = viewModel::toggleLockCurrentSnap,
+                        onCycleSnapCandidate = viewModel::cycleSnapCandidate,
+                        onZoomIn = viewModel::zoomInStep,
+                        onZoomOut = viewModel::zoomOutStep,
                         onZoomExtents = viewModel::zoomExtents,
                         onZoomAll = viewModel::zoomAll,
                         onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
@@ -602,7 +619,8 @@ fun CadWorkspaceScreen(
                         onTogglePanTool = {
                             val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
                             viewModel.selectTool(next)
-                        }
+                        },
+                        onClearMeasurement = viewModel::clearMeasurement
                     )
                 }
 
@@ -686,10 +704,11 @@ fun CadWorkspaceScreen(
                         onCliFocusChanged = { cliFieldFocused = it }
                     )
 
-                    // CAD Precision Status Bar (OSNAP, SNAPS..., GRID, GSNAP, ORTHO, POLAR, DYN, UNITS)
+                    // CAD Precision Status Bar (OSNAP, END, MID, INT, GRID, GSNAP, ORTHO, POLAR, DYN, UNITS)
                     CadStatusBar(
                         state = state,
                         onToggleOsnap = viewModel::toggleOsnap,
+                        onToggleOsnapMode = viewModel::toggleOsnapMode,
                         onOpenOsnapMenu = { showDraftingSettingsDialog = true },
                         onToggleGrid = viewModel::toggleGrid,
                         onToggleGridSnap = viewModel::toggleGridSnap,
@@ -1166,8 +1185,14 @@ private fun ActivePanelHost(
         )
         WorkspacePanelTab.DIMENSION -> DimensionToolPanel(
             activeTool = state.activeTool,
+            sessionPointsCount = state.session.collectedPoints.size,
+            selectedLineCount = state.selectedEntities.count { it is com.example.cad.model.CadEntity.CadLine },
             customization = state.customization,
+            onSelectSmartDimension = { viewModel.selectTool(ActiveTool.Dimensioning) },
             onSelectDimension = { viewModel.selectTool(ActiveTool.Dimension(it)) },
+            onFinishDimension = { viewModel.finishActiveTool(closeShape = false) },
+            onResetDimension = { viewModel.selectTool(ActiveTool.Dimensioning) },
+            onDimensionSelectedLines = viewModel::dimensionSelectedLines,
             onOpenDimensionSettings = onOpenDimSettings
         )
         WorkspacePanelTab.LAYERS -> LayerManagerPanel(
@@ -1399,6 +1424,7 @@ private fun CommandLineBar(
 private fun CadStatusBar(
     state: CadWorkspaceUiState,
     onToggleOsnap: () -> Unit,
+    onToggleOsnapMode: (com.example.cad.model.OsnapType) -> Unit,
     onOpenOsnapMenu: () -> Unit,
     onToggleGrid: () -> Unit,
     onToggleGridSnap: () -> Unit,
@@ -1416,6 +1442,21 @@ private fun CadStatusBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         StatusPill("OSNAP", state.snapSettings.osnapEnabled, "status_osnap", onToggleOsnap)
+        StatusPill(
+            label = "END",
+            active = state.snapSettings.osnapEnabled && com.example.cad.model.OsnapType.ENDPOINT in state.snapSettings.enabledOsnaps,
+            tag = "status_osnap_end"
+        ) { onToggleOsnapMode(com.example.cad.model.OsnapType.ENDPOINT) }
+        StatusPill(
+            label = "MID",
+            active = state.snapSettings.osnapEnabled && com.example.cad.model.OsnapType.MIDPOINT in state.snapSettings.enabledOsnaps,
+            tag = "status_osnap_mid"
+        ) { onToggleOsnapMode(com.example.cad.model.OsnapType.MIDPOINT) }
+        StatusPill(
+            label = "INT",
+            active = state.snapSettings.osnapEnabled && com.example.cad.model.OsnapType.INTERSECTION in state.snapSettings.enabledOsnaps,
+            tag = "status_osnap_int"
+        ) { onToggleOsnapMode(com.example.cad.model.OsnapType.INTERSECTION) }
         StatusPill("DSET…", false, "status_osnap_cfg", onOpenOsnapMenu)
         StatusPill("GRID", state.snapSettings.gridVisible, "status_grid", onToggleGrid)
         StatusPill("GSNAP", state.snapSettings.gridSnapEnabled, "status_gsnap", onToggleGridSnap)

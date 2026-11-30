@@ -336,7 +336,7 @@ data class WorkspaceCustomizationConfig(
         fun defaultToolPrefs(): List<CustomToolPreference> {
             val out = mutableListOf<CustomToolPreference>()
             var order = 0
-            val pinnedDefaults = setOf("DRAW:LINE", "DRAW:PLINE", "DRAW:RECTANGLE", "DRAW:CIRCLE", "DRAW:TEXT", "MOD:MOVE", "MOD:COPY", "MOD:TRIM", "DIM:DIMLINEAR", "MEAS:DIST")
+            val pinnedDefaults = setOf("DRAW:LINE", "DRAW:PLINE", "DRAW:RECTANGLE", "DRAW:CIRCLE", "DRAW:TEXT", "MOD:MOVE", "MOD:COPY", "MOD:TRIM", "DIM:DIMENSION", "DIM:DIMLINEAR", "MEAS:DIST")
 
             val drawDefs = listOf(
                 "LINE" to "Line", "PLINE" to "Polyline", "TRIANGLE" to "Triangle",
@@ -362,14 +362,15 @@ data class WorkspaceCustomizationConfig(
             }
 
             val dimDefs = listOf(
-                "DIMLINEAR" to "Linear", "DIMALIGNED" to "Aligned", "DIMANGULAR" to "Angular",
+                "DIMENSION" to "Dimension", "DIMLINEAR" to "Linear", "DIMALIGNED" to "Aligned", "DIMANGULAR" to "Angular",
                 "DIMRADIUS" to "Radius", "DIMDIAMETER" to "Diameter", "DIMARC" to "Arc Length",
                 "DIMCONTINUE" to "Continue", "DIMBASELINE" to "Baseline",
                 "LEADER" to "Leader", "MLEADER" to "Multileader"
             )
             for ((cmd, lbl) in dimDefs) {
                 val id = "DIM:$cmd"
-                out.add(CustomToolPreference(id, lbl, cmd, "DIMENSION", pinnedQuickAccess = id in pinnedDefaults, sortOrder = order++))
+                val trigger = if (cmd == "DIMENSION") "DIM" else cmd
+                out.add(CustomToolPreference(id, lbl, trigger, "DIMENSION", pinnedQuickAccess = id in pinnedDefaults, sortOrder = order++))
             }
 
             val measDefs = listOf(

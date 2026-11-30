@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.cad.engine.ActiveTool
+import com.example.cad.engine.CadDimensioningEngine
 import com.example.cad.engine.CadToolExecutor
 import com.example.cad.engine.CommandProcessor
 import com.example.cad.engine.DrawTool
@@ -10,6 +11,8 @@ import com.example.cad.engine.ToolNumericConfig
 import com.example.cad.engine.ToolSession
 import com.example.cad.engine.UndoRedoManager
 import com.example.cad.geometry.CadFormatter
+import com.example.cad.geometry.CadSpatialIndex
+import com.example.cad.geometry.CadViewportTransform
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.SnapEngine
@@ -28,7 +31,9 @@ import com.example.cad.model.CadBlockDefinition
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity.CadArc
 import com.example.cad.model.CadEntity.CadCircle
+import com.example.cad.model.CadEntity.CadDimension
 import com.example.cad.model.CadEntity.CadLine
+import com.example.cad.model.CadEntity.CadPolyline
 import com.example.cad.model.CadEntity.CadText
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadTextAlignment
@@ -477,5 +482,297 @@ class CadPureEngineTest {
         assertTrue(svgStr.contains("id=\"drafting_grid\""))
         assertTrue(svgStr.contains("HIDDEN_CONSTR"))
         assertTrue(svgStr.contains("id=\"title_block\""))
+    }
+
+    @Test
+    fun `cad viewport transform handles affine matrix pinch-to-zoom two-finger pan and log interpolation`() {
+        val vp = CadViewportTransform(
+            centerWorld = Vec2(25.0, -10.0),
+            zoom = 4.0,
+            viewWidthPx = 1000f,
+            viewHeightPx = 800f
+        )
+
+        // Forward matrix matches worldToScreen / screenToWorld round-trip
+        val worldPt = Vec2(42.5, 18.0)
+        val matrix = vp.forwardMatrix()
+        val sViaMatrix = matrix.mapPoint(worldPt)
+        val sViaFn = vp.worldToScreen(worldPt)
+        assertEquals(sViaFn.x, sViaMatrix.x, 1e-6)
+        assertEquals(sViaFn.y, sViaMatrix.y, 1e-6)
+        val roundTrip = vp.screenToWorld(sViaFn)
+        assertEquals(worldPt.x, roundTrip.x, 1e-6)
+        assertEquals(worldPt.y, roundTrip.y, 1e-6)
+
+        // Pinch-only keeps the world point under centroid fixed while scaling exponentially by sensitivity
+        val pivotScreenX = 320.0
+        val pivotScreenY = 240.0
+        val anchoredWorld = vp.screenToWorld(pivotScreenX, pivotScreenY)
+        val zoomed = vp.applyPinchAndPan(
+            panDeltaXPx = 0.0,
+            panDeltaYPx = 0.0,
+            zoomFactor = 2.0,
+            centroidX = pivotScreenX,
+            centroidY = pivotScreenY,
+            zoomSensitivity = 1.5,
+            panSensitivity = 1.0
+        )
+        assertEquals(4.0 * Math.pow(2.0, 1.5), zoomed.zoom, 1e-6)
+        val afterAnchor = zoomed.screenToWorld(pivotScreenX, pivotScreenY)
+        assertEquals(anchoredWorld.x, afterAnchor.x, 1e-5)
+        assertEquals(anchoredWorld.y, afterAnchor.y, 1e-5)
+
+        // Combined pinch + two-finger pan shifts world origin smoothly under sensitivity
+        val panned = vp.applyPinchAndPan(
+            panDeltaXPx = 40.0,
+            panDeltaYPx = -20.0,
+            zoomFactor = 1.0,
+            centroidX = 500.0,
+            centroidY = 400.0,
+            zoomSensitivity = 1.0,
+            panSensitivity = 1.5
+        )
+        // dxWorld = -(40 * 1.5) / 4 = -15, dyWorld = (-20 * 1.5) / 4 = -7.5
+        assertEquals(25.0 - 15.0, panned.centerWorld.x, 1e-6)
+        assertEquals(-10.0 - 7.5, panned.centerWorld.y, 1e-6)
+
+        // Logarithmic interpolation at t = 0.5 produces geometric mean zoom = sqrt(2 * 8) = 4
+        val zStart = CadViewportTransform(centerWorld = Vec2.ZERO, zoom = 2.0, viewWidthPx = 800f, viewHeightPx = 600f)
+        val zEnd = CadViewportTransform(centerWorld = Vec2(100.0, 50.0), zoom = 8.0, viewWidthPx = 800f, viewHeightPx = 600f)
+        val mid = zStart.interpolateTo(zEnd, 0.5)
+        assertEquals(4.0, mid.zoom, 1e-6)
+
+        // zoomToBounds + zoomPrevious preserves camera history stack
+        val zoomedBounds = vp.zoomToBounds(com.example.cad.model.Bounds2D(0.0, 0.0, 200.0, 100.0))
+        assertEquals(100.0, zoomedBounds.centerWorld.x, 1e-6)
+        assertEquals(50.0, zoomedBounds.centerWorld.y, 1e-6)
+        val restored = zoomedBounds.zoomPrevious()
+        assertEquals(vp.centerWorld.x, restored.centerWorld.x, 1e-6)
+        assertEquals(vp.zoom, restored.zoom, 1e-6)
+    }
+
+    @Test
+    fun `dimensioning tool measures line lengths polyline segments and point-to-point distances`() {
+        val cliDim = CommandProcessor.parse("DIM", null)
+        assertTrue(cliDim is ParsedCliInput.SwitchTool && cliDim.tool == ActiveTool.Dimensioning)
+
+        val wallLine = CadLine(layerName = "0", start = Vec2(0.0, 0.0), end = Vec2(30.0, 40.0)) // length = 50
+        val poly = CadPolyline(
+            layerName = "0",
+            points = listOf(Vec2(100.0, 0.0), Vec2(160.0, 0.0), Vec2(160.0, 25.0))
+        )
+        val doc = CadDocument(
+            name = "DimTest",
+            units = CadUnits.MILLIMETERS,
+            entities = listOf(wallLine, poly)
+        )
+        val idx = CadSpatialIndex.build(doc.entities, doc.blocks)
+
+        // 1. Direct line measurement calculates exact length (50 mm) and displays readout
+        val lineMeasure = CadDimensioningEngine.measureLineLength(wallLine, doc)
+        assertEquals(50.0, lineMeasure.length, 1e-6)
+        assertEquals(30.0, lineMeasure.deltaX, 1e-6)
+        assertEquals(40.0, lineMeasure.deltaY, 1e-6)
+        assertEquals("50.00 mm", lineMeasure.formattedLength)
+
+        // 2. Single tap on CadLine via CadToolExecutor measures immediately and queues associative CadDimension placement
+        val step1Line = CadToolExecutor.handlePointTap(
+            activeTool = ActiveTool.Dimensioning,
+            point = Vec2(15.0, 20.0),
+            doc = doc,
+            session = ToolSession(),
+            config = ToolNumericConfig(),
+            hitToleranceWorld = 2.5,
+            preferPointOnly = false,
+            spatialIndex = idx
+        )
+        assertNotNull(step1Line.measurement)
+        assertEquals("50.00 mm", step1Line.measurement!!.primaryValue)
+        assertEquals(2, step1Line.nextSession.collectedPoints.size)
+        assertEquals(listOf(wallLine.id), step1Line.nextSession.targetEntityIds)
+
+        val step2Place = CadToolExecutor.handlePointTap(
+            activeTool = ActiveTool.Dimensioning,
+            point = Vec2(10.0, 30.0),
+            doc = doc,
+            session = step1Line.nextSession,
+            config = ToolNumericConfig(),
+            hitToleranceWorld = 2.5,
+            spatialIndex = idx
+        )
+        assertNotNull(step2Place.updatedDocument)
+        val placedDim = step2Place.updatedDocument!!.entities.last() as CadDimension
+        assertEquals(listOf(wallLine.id), placedDim.associatedEntityIds)
+        assertEquals(50.0, GeometryEngine.computeDimensionValue(placedDim, 1.0), 1e-6)
+
+        // Associative update when source CadLine is stretched
+        val stretchedLine = wallLine.copy(end = Vec2(60.0, 80.0)) // length = 100
+        val updatedAfterStretch = GeometryOperations.updateAssociativeDimensions(
+            step2Place.updatedDocument!!.entities.map { if (it.id == wallLine.id) stretchedLine else it }
+        )
+        val updatedDim = updatedAfterStretch.first { it.id == placedDim.id } as CadDimension
+        assertEquals(100.0, GeometryEngine.computeDimensionValue(updatedDim, 1.0), 1e-6)
+
+        // 3. Single tap on a polyline segment measures that segment (length = 60)
+        val polyStep = CadToolExecutor.handlePointTap(
+            activeTool = ActiveTool.Dimensioning,
+            point = Vec2(130.0, 0.2),
+            doc = doc,
+            session = ToolSession(),
+            config = ToolNumericConfig(),
+            hitToleranceWorld = 2.5,
+            spatialIndex = idx
+        )
+        assertNotNull(polyStep.measurement)
+        assertEquals("60.00 mm", polyStep.measurement!!.primaryValue)
+
+        // 4. Two-point selection mode (preferPointOnly = true on endpoints) calculates distance + live preview
+        val pt1Step = CadToolExecutor.handlePointTap(
+            activeTool = ActiveTool.Dimensioning,
+            point = Vec2(0.0, 0.0),
+            doc = doc,
+            session = ToolSession(),
+            config = ToolNumericConfig(),
+            hitToleranceWorld = 2.5,
+            preferPointOnly = true,
+            spatialIndex = idx
+        )
+        assertEquals(1, pt1Step.nextSession.collectedPoints.size)
+        val livePreview = CadToolExecutor.buildPreview(
+            activeTool = ActiveTool.Dimensioning,
+            session = pt1Step.nextSession,
+            cursorWorld = Vec2(3.0, 4.0),
+            doc = doc,
+            config = ToolNumericConfig(),
+            rectSelectionDrag = null
+        )
+        assertTrue(livePreview.measurementText?.contains("5") == true)
+
+        val pt2Step = CadToolExecutor.handlePointTap(
+            activeTool = ActiveTool.Dimensioning,
+            point = Vec2(3.0, 4.0),
+            doc = doc,
+            session = pt1Step.nextSession,
+            config = ToolNumericConfig(),
+            hitToleranceWorld = 2.5,
+            preferPointOnly = true,
+            spatialIndex = idx
+        )
+        assertNotNull(pt2Step.measurement)
+        assertEquals("Point-to-Point Distance", pt2Step.measurement!!.title)
+        assertEquals("5.00 mm", pt2Step.measurement!!.primaryValue)
+    }
+
+    @Test
+    fun `touch snapping engine adapts tolerance holds magnetic hysteresis cycles overlapping candidates and locks target for line drafting`() {
+        // 1. Display-density-aware touch snap tolerance is wider for finger touch than mouse pointer
+        val phoneTouchTol = SnapEngine.computeTouchSnapToleranceWorld(snapAperturePx = 30f, density = 3.0f, zoom = 2.0, isTouchInput = true)
+        val pointerTol = SnapEngine.computeTouchSnapToleranceWorld(snapAperturePx = 30f, density = 3.0f, zoom = 2.0, isTouchInput = false)
+        assertTrue(phoneTouchTol > pointerTol)
+        assertEquals(66.0 * 1.65 / 2.0, phoneTouchTol, 1e-6)
+
+        // 2. Geometry with endpoint, midpoint, and intersection close together
+        val baseLine = CadLine(layerName = "0", start = Vec2(0.0, 0.0), end = Vec2(20.0, 0.0)) // midpoint (10, 0)
+        val crossLine = CadLine(layerName = "0", start = Vec2(8.0, -10.0), end = Vec2(8.0, 10.0)) // intersects baseLine at (8, 0)
+        val shortSpur = CadLine(layerName = "0", start = Vec2(10.0, 0.0), end = Vec2(10.0, 12.0)) // endpoint at (10, 0) overlapping midpoint!
+        val entities = listOf(baseLine, crossLine, shortSpur)
+        val settings = SnapSettings(
+            osnapEnabled = true,
+            enabledOsnaps = setOf(OsnapType.ENDPOINT, OsnapType.MIDPOINT, OsnapType.INTERSECTION)
+        )
+
+        // Initial touch near (8, 0) locks onto INTERSECTION (8, 0)
+        val intResolution = SnapEngine.resolveTouchSnap(
+            rawWorldPoint = Vec2(8.4, 0.35),
+            anchorPoint = null,
+            entities = entities,
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = settings,
+            snapToleranceWorld = 4.0
+        )
+        assertEquals(OsnapType.INTERSECTION, intResolution.snap.osnapType)
+        assertEquals(8.0, intResolution.snap.point.x, 1e-6)
+        assertEquals(0.0, intResolution.snap.point.y, 1e-6)
+        assertTrue(intResolution.snap.isLocked)
+
+        // Magnetic hysteresis holds the snapped INTERSECTION at (8, 0) under slight finger tremor (distance 4.4 <= 4.0 * 1.45)
+        val jitterHold = SnapEngine.resolveTouchSnap(
+            rawWorldPoint = Vec2(8.0, 4.4),
+            anchorPoint = null,
+            entities = entities,
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = settings,
+            snapToleranceWorld = 4.0,
+            previousSnap = intResolution.snap
+        )
+        assertEquals(OsnapType.INTERSECTION, jitterHold.snap.osnapType)
+        assertEquals(8.0, jitterHold.snap.point.x, 1e-6)
+        assertEquals(0.0, jitterHold.snap.point.y, 1e-6)
+
+        // Candidate cycling at (9.6, 0.1) detects ENDPOINT, INTERSECTION, and MIDPOINT and cycles cleanly
+        val cycle0 = SnapEngine.resolveTouchSnap(
+            rawWorldPoint = Vec2(9.6, 0.1),
+            anchorPoint = null,
+            entities = entities,
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = settings,
+            snapToleranceWorld = 5.0,
+            candidateCycleIndex = 0
+        )
+        val cycle1 = SnapEngine.resolveTouchSnap(
+            rawWorldPoint = Vec2(9.6, 0.1),
+            anchorPoint = null,
+            entities = entities,
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = settings,
+            snapToleranceWorld = 5.0,
+            candidateCycleIndex = 1
+        )
+        assertTrue(cycle0.candidates.size >= 2)
+        val detectedTypes = cycle0.candidates.map { it.osnapType }.toSet()
+        assertTrue(OsnapType.ENDPOINT in detectedTypes)
+        assertTrue(OsnapType.MIDPOINT in detectedTypes)
+        assertTrue(OsnapType.INTERSECTION in detectedTypes)
+        assertFalse(cycle0.snap.osnapType == cycle1.snap.osnapType && cycle0.snap.point.distanceTo(cycle1.snap.point) < 1e-4)
+
+        // Explicit lockedSnap remains fixed even when raw finger moves elsewhere on the screen
+        val pinnedTarget = intResolution.snap.copy(isLocked = true)
+        val lockedRes = SnapEngine.resolveTouchSnap(
+            rawWorldPoint = Vec2(50.0, 50.0),
+            anchorPoint = null,
+            entities = entities,
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = settings,
+            snapToleranceWorld = 4.0,
+            lockedSnap = pinnedTarget
+        )
+        assertTrue(lockedRes.snap.isLocked)
+        assertEquals(8.0, lockedRes.snap.point.x, 1e-6)
+        assertEquals(0.0, lockedRes.snap.point.y, 1e-6)
+
+        // End-to-end: Draft a line locked from shortSpur ENDPOINT (10, 12) to crossLine/baseLine INTERSECTION (8, 0)
+        val doc0 = CadDocument(name = "TouchSnapDraft", entities = entities)
+        val endSnap = SnapEngine.resolveTouchSnap(
+            rawWorldPoint = Vec2(10.5, 11.7),
+            anchorPoint = null,
+            entities = entities,
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = settings,
+            snapToleranceWorld = 3.0
+        ).snap
+        assertEquals(OsnapType.ENDPOINT, endSnap.osnapType)
+        val step1 = CadToolExecutor.handlePointTap(ActiveTool.Draw(DrawTool.LINE), endSnap.point, doc0, ToolSession(), ToolNumericConfig(), 3.0)
+        val step2 = CadToolExecutor.handlePointTap(ActiveTool.Draw(DrawTool.LINE), lockedRes.snap.point, doc0, step1.nextSession, ToolNumericConfig(), 3.0)
+        val draftedLine = step2.updatedDocument!!.entities.last() as CadLine
+        assertEquals(10.0, draftedLine.start.x, 1e-6)
+        assertEquals(12.0, draftedLine.start.y, 1e-6)
+        assertEquals(8.0, draftedLine.end.x, 1e-6)
+        assertEquals(0.0, draftedLine.end.y, 1e-6)
     }
 }

@@ -32,7 +32,7 @@ object CommandProcessor {
         "LINE", "PLINE", "TRIANGLE", "RECTANGLE", "CIRCLE", "POLYGON", "ARC", "ELLIPSE", "SPLINE", "TEXT", "MTEXT", "POINT", "RAY", "XLINE",
         "MOVE", "COPY", "ROTATE", "MIRROR", "OFFSET", "TRIM", "EXTEND", "STRETCH", "FILLET", "CHAMFER", "SCALE", "ARRAY",
         "EXPLODE", "JOIN", "BREAK", "ERASE", "DELETE", "UNDO", "REDO",
-        "DIMLINEAR", "DIMALIGNED", "DIMANGULAR", "DIMRADIUS", "DIMDIAMETER", "DIMARC", "DIMCONTINUE", "DIMBASELINE", "LEADER", "MLEADER",
+        "DIM", "DIMENSION", "DIMLINEAR", "DIMALIGNED", "DIMANGULAR", "DIMRADIUS", "DIMDIAMETER", "DIMARC", "DIMCONTINUE", "DIMBASELINE", "LEADER", "MLEADER",
         "DIST", "AREA", "PERIMETER", "ID", "ZOOM", "ZE", "ZP", "ZA", "PAN",
         "LAYER", "STYLE", "DIMSTYLE", "UNITS", "DSETTINGS", "PROPERTIES", "PREVIEW", "FULLSCREEN",
         "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU",
@@ -152,8 +152,9 @@ object CommandProcessor {
             "U", "UNDO" -> ParsedCliInput.UndoCommand(1)
             "REDO" -> ParsedCliInput.RedoCommand(1)
 
-            "DIMLINEAR", "DLI" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.LINEAR), "DIMLINEAR: Specify first and second extension origin, then dimension line location")
-            "DIMALIGNED", "DAL" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.ALIGNED), "DIMALIGNED: Specify first and second point, then offset")
+            "DIM", "DIMENSION", "DIMTOOL" -> ParsedCliInput.SwitchTool(ActiveTool.Dimensioning, "DIM: Tap a line to measure length or tap two points for distance")
+            "DIMLINEAR", "DLI" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.LINEAR), "DIMLINEAR: Tap a line or specify two points, then dimension line location")
+            "DIMALIGNED", "DAL" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.ALIGNED), "DIMALIGNED: Tap a line or specify two points, then offset")
             "DIMANGULAR", "DAN" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.ANGULAR), "DIMANGULAR: Specify vertex, first ray, second ray")
             "DIMRADIUS", "DRA" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.RADIUS), "DIMRADIUS: Tap circle or arc")
             "DIMDIAMETER", "DDI" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.DIAMETER), "DIMDIAMETER: Tap circle or arc")

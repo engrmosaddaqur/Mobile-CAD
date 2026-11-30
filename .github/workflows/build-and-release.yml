@@ -46,44 +46,57 @@ jobs:
         run: |
           set -e
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           export ANDROID_HOME="$SDK_DIR"
           export ANDROID_SDK_ROOT="$SDK_DIR"
+
           if [ -d "$SDK_DIR" ] && [ ! -w "$SDK_DIR" ]; then
             sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" || true
           fi
+
           mkdir -p "$SDK_DIR/licenses"
           printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
           printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\n8403addf88ab4874007e1c1e80a0025de2550a37\n" > "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_DIR/licenses/google-gdk-license"
 
-          SDKMANAGER=$(command -v sdkmanager 2>/dev/null || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER=$(command -v sdkmanager 2>/dev/null || find "$SDK_DIR" -path "*cmdline-tools*" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+
           if [ -n "$SDKMANAGER" ]; then
             echo "Using sdkmanager: $SDKMANAGER (SDK_DIR=$SDK_DIR)"
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "cmdline-tools;latest" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
-            MINOR_PKG=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | grep -oE 'platforms;android-36\.[0-9]+' | head -n 1 || true)
-            if [ -n "$MINOR_PKG" ]; then
-              echo "Installing minor platform package: $MINOR_PKG"
-              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$MINOR_PKG" || true
-            fi
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
+            MINOR_PKGS=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | tr -d '\r' | grep -oE 'platforms;android-36\.[0-9]+' | sort -u || true)
+            for PKG in $MINOR_PKGS; do
+              echo "Installing minor platform package: $PKG"
+              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$PKG" || true
+            done
           fi
+
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Prepare Debug Keystore
         run: |
+          set -e
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
             fi
           fi
+          if [ ! -s debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+            rm -f debug.keystore
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
-      - name: Run Android Engine Unit Tests
-        run: gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest --no-daemon --stacktrace
-
-      - name: Build Debug APK
+      - name: Run Engine Unit Tests & Build Debug APK
         run: |
           set -e
-          gradle :app:assembleDebug --no-daemon --stacktrace
+          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest :app:assembleDebug --no-daemon --stacktrace
           test -s app/build/outputs/apk/debug/app-debug.apk
           mkdir -p release-assets
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/MOBILE_CAD-debug.apk
@@ -103,7 +116,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21 for Gradle Build
+      - name: Set up JDK 21 for Gradle & jpackage
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -114,13 +127,14 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Verify Gradle on PATH
+      - name: Verify Gradle 9.3.1 on PATH
         shell: pwsh
         run: |
           if (-not (Get-Command gradle -ErrorAction SilentlyContinue)) {
             Invoke-WebRequest -Uri "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip" -OutFile "$env:TEMP\gradle-9.3.1-bin.zip"
             Expand-Archive -Path "$env:TEMP\gradle-9.3.1-bin.zip" -DestinationPath "C:\gradle" -Force
             "C:\gradle\gradle-9.3.1\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:PATH = "C:\gradle\gradle-9.3.1\bin;$env:PATH"
           }
           gradle --version
 
@@ -133,6 +147,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $distDir = "desktop/build/install/MOBILE CAD/lib"
           $outDir = "desktop/build/windows-exe"
+          if (-not (Test-Path $distDir)) {
+            throw "Expected desktop distribution directory not found at $distDir"
+          }
           if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
           jpackage `
             --type app-image `
@@ -150,44 +167,73 @@ jobs:
           Compress-Archive -Path "$outDir/MOBILE CAD" -DestinationPath "desktop/build/MOBILE_CAD-windows-x64.zip" -Force
           Get-Item "desktop/build/MOBILE_CAD-windows-x64.zip" | Select-Object Name, Length
 
-      - name: Set up JDK 24 for WiX v5 EXE Installer Packaging
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 24
-
-      - name: Install WiX Toolset v5 & Build Standalone Windows Installer (.exe)
+      - name: Build Standalone Windows Installer (.exe) via Inno Setup
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet tool install --global wix --version 5.0.2
-          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
-          $env:PATH = "$dotnetTools;$env:PATH"
-          wix extension add --global WixToolset.Util.wixext/5.0.2
-          wix extension add --global WixToolset.UI.wixext/5.0.2
-
-          $distDir = "desktop/build/install/MOBILE CAD/lib"
-          $instDir = "desktop/build/windows-installer"
-          if (Test-Path $instDir) { Remove-Item -Recurse -Force $instDir }
-          jpackage `
-            --type exe `
-            --name "MOBILE CAD" `
-            --input $distDir `
-            --main-jar mobile-cad-desktop.jar `
-            --main-class com.example.desktop.MobileCadWindowsAppKt `
-            --app-version "1.0.0" `
-            --vendor "MOBILE CAD" `
-            --win-dir-chooser `
-            --win-menu `
-            --win-shortcut `
-            --win-per-user-install `
-            --dest $instDir
-          $builtExe = Get-ChildItem -Path $instDir -Filter "*.exe" | Select-Object -First 1
-          if (-not $builtExe) {
-            throw "Expected Windows installer .exe was not generated in $instDir"
+          $isccCandidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
           }
-          Copy-Item $builtExe.FullName "desktop/build/MOBILE_CAD-Setup-1.0.0.exe" -Force
-          Get-Item "desktop/build/MOBILE_CAD-Setup-1.0.0.exe" | Select-Object Name, Length
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw "Could not locate Inno Setup compiler (ISCC.exe)"
+          }
+
+          $appImageDir = (Resolve-Path "desktop/build/windows-exe/MOBILE CAD").Path
+          $buildOutDir = (Resolve-Path "desktop/build").Path
+          $issPath = Join-Path $buildOutDir "mobile-cad-installer.iss"
+
+          $issLines = @(
+            "[Setup]",
+            "AppName=MOBILE CAD",
+            "AppVersion=1.0.0",
+            "AppPublisher=MOBILE CAD",
+            "DefaultDirName={autopf}\MOBILE CAD",
+            "DefaultGroupName=MOBILE CAD",
+            "OutputDir=$buildOutDir",
+            "OutputBaseFilename=MOBILE_CAD-Setup-1.0.0",
+            "Compression=lzma2",
+            "SolidCompression=yes",
+            "ArchitecturesAllowed=x64compatible",
+            "ArchitecturesInstallIn64BitMode=x64compatible",
+            "PrivilegesRequired=lowest",
+            "PrivilegesRequiredOverridesAllowed=dialog",
+            "WizardStyle=modern",
+            "",
+            "[Tasks]",
+            "Name: `"desktopicon`"; Description: `"{cm:CreateDesktopIcon}`"; GroupDescription: `"{cm:AdditionalIcons}`"",
+            "",
+            "[Files]",
+            "Source: `"$appImageDir\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
+            "",
+            "[Icons]",
+            "Name: `"{group}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"",
+            "Name: `"{autodesktop}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"; Tasks: desktopicon",
+            "",
+            "[Run]",
+            "Filename: `"{app}\MOBILE CAD.exe`"; Description: `"{cm:LaunchProgram,MOBILE CAD}`"; Flags: nowait postinstall skipifsilent"
+          )
+          $issLines | Set-Content -Path $issPath -Encoding UTF8
+
+          & $iscc $issPath
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+          }
+          $setupExe = "desktop/build/MOBILE_CAD-Setup-1.0.0.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected Windows installer .exe was not generated at $setupExe"
+          }
+          Get-Item $setupExe | Select-Object Name, Length
 
       - name: Upload Windows Portable Zip Artifact
         uses: actions/upload-artifact@v4
@@ -248,6 +294,7 @@ jobs:
             gh release delete "$TAG" --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
             gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" 2>/dev/null || true
           done
+          sleep 2
 
           printf '%s\n' \
             "Synchronized build from commit \`${GITHUB_SHA}\` (\`${GITHUB_REF_NAME}\`)." \

@@ -1,68 +1,92 @@
 package com.example.desktop
 
+import com.example.cad.geometry.CadViewportTransform
+import com.example.cad.geometry.ViewportHistoryEntry
+import com.example.cad.geometry.ViewportMatrix
 import com.example.cad.model.Bounds2D
 import com.example.cad.model.Vec2
+import java.awt.geom.AffineTransform
 import java.awt.geom.Point2D
-import kotlin.math.max
-import kotlin.math.min
 
 data class DesktopViewportSnapshot(val centerWorld: Vec2, val zoom: Double)
 
 data class DesktopViewport(
     val centerWorld: Vec2 = Vec2(0.0, 0.0),
-    val zoom: Double = 6.0,
+    val zoom: Double = CadViewportTransform.DEFAULT_ZOOM,
     val viewWidthPx: Double = 1000.0,
     val viewHeightPx: Double = 700.0,
     val history: List<DesktopViewportSnapshot> = emptyList()
 ) {
-    fun screenToWorld(sx: Double, sy: Double): Vec2 {
-        val wx = centerWorld.x + (sx - viewWidthPx * 0.5) / zoom
-        val wy = centerWorld.y - (sy - viewHeightPx * 0.5) / zoom
-        return Vec2(wx, wy)
+    fun toTransform(): CadViewportTransform = CadViewportTransform(
+        centerWorld = centerWorld,
+        zoom = zoom,
+        viewWidthPx = viewWidthPx.toFloat(),
+        viewHeightPx = viewHeightPx.toFloat(),
+        history = history.map { ViewportHistoryEntry(it.centerWorld, it.zoom) }
+    )
+
+    fun forwardMatrix(): ViewportMatrix = toTransform().forwardMatrix()
+
+    fun toAwtAffineTransform(): AffineTransform {
+        val m = forwardMatrix()
+        return AffineTransform(m.scaleX, 0.0, 0.0, m.scaleY, m.translateX, m.translateY)
     }
+
+    fun screenToWorld(sx: Double, sy: Double): Vec2 =
+        toTransform().screenToWorld(sx, sy)
 
     fun worldToScreen(world: Vec2): Point2D.Double {
-        val sx = viewWidthPx * 0.5 + (world.x - centerWorld.x) * zoom
-        val sy = viewHeightPx * 0.5 - (world.y - centerWorld.y) * zoom
-        return Point2D.Double(sx, sy)
+        val s = toTransform().worldToScreen(world)
+        return Point2D.Double(s.x, s.y)
     }
 
-    fun visibleWorldBounds(): Bounds2D {
-        val halfW = (viewWidthPx * 0.5) / zoom
-        val halfH = (viewHeightPx * 0.5) / zoom
-        return Bounds2D(
-            minX = centerWorld.x - halfW,
-            minY = centerWorld.y - halfH,
-            maxX = centerWorld.x + halfW,
-            maxY = centerWorld.y + halfH
+    fun visibleWorldBounds(): Bounds2D =
+        toTransform().visibleWorldBounds()
+
+    fun panByScreenDelta(dx: Double, dy: Double): DesktopViewport =
+        fromTransform(toTransform().panByScreenDelta(dx, dy))
+
+    fun zoomAtScreenPoint(factor: Double, px: Double, py: Double, pushHistory: Boolean = false): DesktopViewport =
+        fromTransform(toTransform().zoomAtScreenPoint(factor, px, py, pushHistory))
+
+    fun applyPinchAndPan(
+        panDeltaX: Double,
+        panDeltaY: Double,
+        zoomFactor: Double,
+        centroidX: Double,
+        centroidY: Double,
+        zoomSensitivity: Double = 1.0,
+        panSensitivity: Double = 1.0
+    ): DesktopViewport = fromTransform(
+        toTransform().applyPinchAndPan(
+            panDeltaXPx = panDeltaX,
+            panDeltaYPx = panDeltaY,
+            zoomFactor = zoomFactor,
+            centroidX = centroidX,
+            centroidY = centroidY,
+            zoomSensitivity = zoomSensitivity,
+            panSensitivity = panSensitivity
         )
-    }
+    )
 
-    fun panByScreenDelta(dx: Double, dy: Double): DesktopViewport {
-        return copy(centerWorld = Vec2(centerWorld.x - dx / zoom, centerWorld.y + dy / zoom))
-    }
+    fun zoomToBounds(bounds: Bounds2D, paddingRatio: Double = 0.84): DesktopViewport =
+        fromTransform(toTransform().zoomToBounds(bounds, paddingRatio))
 
-    fun zoomAtScreenPoint(factor: Double, px: Double, py: Double, pushHistory: Boolean = false): DesktopViewport {
-        val newZoom = (zoom * factor).coerceIn(0.02, 4000.0)
-        val before = screenToWorld(px, py)
-        val newCenterX = before.x - (px - viewWidthPx * 0.5) / newZoom
-        val newCenterY = before.y + (py - viewHeightPx * 0.5) / newZoom
-        val nextHistory = if (pushHistory) (history + DesktopViewportSnapshot(centerWorld, zoom)).takeLast(20) else history
-        return copy(centerWorld = Vec2(newCenterX, newCenterY), zoom = newZoom, history = nextHistory)
-    }
+    fun zoomPrevious(): DesktopViewport =
+        fromTransform(toTransform().zoomPrevious())
 
-    fun zoomToBounds(bounds: Bounds2D, paddingRatio: Double = 0.84): DesktopViewport {
-        val nextHistory = (history + DesktopViewportSnapshot(centerWorld, zoom)).takeLast(20)
-        val bw = max(1.0, bounds.width)
-        val bh = max(1.0, bounds.height)
-        val zX = (viewWidthPx * paddingRatio) / bw
-        val zY = (viewHeightPx * paddingRatio) / bh
-        val targetZoom = min(zX, zY).coerceIn(0.05, 800.0)
-        return copy(centerWorld = bounds.center, zoom = targetZoom, history = nextHistory)
-    }
+    fun interpolateTo(target: DesktopViewport, fraction: Double): DesktopViewport =
+        fromTransform(toTransform().interpolateTo(target.toTransform(), fraction))
 
-    fun zoomPrevious(): DesktopViewport {
-        val last = history.lastOrNull() ?: return this
-        return copy(centerWorld = last.centerWorld, zoom = last.zoom, history = history.dropLast(1))
+    fun zoomPercentage(): Int = toTransform().zoomPercentage()
+
+    companion object {
+        fun fromTransform(transform: CadViewportTransform): DesktopViewport = DesktopViewport(
+            centerWorld = transform.centerWorld,
+            zoom = transform.zoom,
+            viewWidthPx = transform.viewWidthPx.toDouble(),
+            viewHeightPx = transform.viewHeightPx.toDouble(),
+            history = transform.history.map { DesktopViewportSnapshot(it.centerWorld, it.zoom) }
+        )
     }
 }

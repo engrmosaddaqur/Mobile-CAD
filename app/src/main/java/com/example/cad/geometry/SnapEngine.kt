@@ -12,6 +12,7 @@ import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.round
 import kotlin.math.sin
 
@@ -19,7 +20,10 @@ data class SnapResult(
     val point: Vec2,
     val osnapType: OsnapType? = null,
     val trackingGuide: Pair<Vec2, Vec2>? = null,
-    val label: String? = null
+    val label: String? = null,
+    val entityId: String? = null,
+    val isLocked: Boolean = false,
+    val candidateCount: Int = 0
 )
 
 data class SnapCandidate(
@@ -28,7 +32,29 @@ data class SnapCandidate(
     val entityId: String? = null
 )
 
+data class TouchSnapResolution(
+    val snap: SnapResult,
+    val candidates: List<SnapCandidate>
+)
+
 object SnapEngine {
+
+    /**
+     * Converts screen snap aperture into world tolerance while adapting to physical display density
+     * so finger-based touch drafting feels generous and consistent across all phone/tablet DPIs.
+     */
+    fun computeTouchSnapToleranceWorld(
+        snapAperturePx: Float,
+        density: Float,
+        zoom: Double,
+        isTouchInput: Boolean = true,
+        touchScale: Float = 1.65f
+    ): Double {
+        val safeDensity = density.coerceIn(1.0f, 4.5f)
+        val basePx = max(snapAperturePx.coerceIn(12f, 96f), 22f * safeDensity)
+        val effectivePx = if (isTouchInput) (basePx * touchScale).toDouble() else snapAperturePx.toDouble().coerceAtLeast(12.0)
+        return effectivePx / zoom.coerceAtLeast(0.05)
+    }
 
     fun detectOsnapCandidates(
         rawWorldPoint: Vec2,
@@ -42,36 +68,19 @@ object SnapEngine {
     ): List<SnapCandidate> {
         if (enabledOsnaps.isEmpty() || entities.isEmpty()) return emptyList()
 
-        val visibleUpper = visibleLayerNames.asSequence().map { it.uppercase() }.toSet()
-        fun isLayerVisible(layerName: String): Boolean =
-            layerName in visibleLayerNames || layerName.uppercase() in visibleUpper
-
-        val queryRadius = snapToleranceWorld * 3.5
-        val visibleNearbyEntities: List<CadEntity> = if (spatialIndex != null && spatialIndex.entityCount == entities.size) {
-            val box = Bounds2D(
-                rawWorldPoint.x - queryRadius,
-                rawWorldPoint.y - queryRadius,
-                rawWorldPoint.x + queryRadius,
-                rawWorldPoint.y + queryRadius
-            )
-            val hits = IntArrayList(64)
-            val stamp = spatialIndex.newStampBuffer()
-            spatialIndex.queryBounds(box, hits, stamp, 1)
-            val out = ArrayList<CadEntity>(hits.size)
-            for (k in 0 until hits.size) {
-                val e = entities[hits[k]]
-                if (isLayerVisible(e.layerName)) out.add(e)
-            }
-            out
-        } else {
-            entities.filter { isLayerVisible(it.layerName) }
-        }
+        val visibleNearbyEntities = queryVisibleNearbyEntities(
+            rawWorldPoint = rawWorldPoint,
+            entities = entities,
+            visibleLayerNames = visibleLayerNames,
+            queryRadius = snapToleranceWorld * 3.5,
+            spatialIndex = spatialIndex
+        )
 
         val rawCandidates = mutableListOf<Pair<OsnapType, Vec2>>()
         val candidateList = mutableListOf<SnapCandidate>()
 
         for (entity in visibleNearbyEntities) {
-            if (GeometryEngine.distanceToEntity(rawWorldPoint, entity, blocks) > queryRadius) {
+            if (GeometryEngine.distanceToEntity(rawWorldPoint, entity, blocks) > snapToleranceWorld * 3.5) {
                 continue
             }
             rawCandidates.clear()
@@ -89,7 +98,129 @@ object SnapEngine {
             }
         }
 
-        return candidateList
+        return deduplicateAndSortCandidates(rawWorldPoint, candidateList, snapToleranceWorld * 1.45)
+    }
+
+    /**
+     * Mobile-first touch snapping resolver with magnetic hysteresis, overlapping candidate
+     * cycling (Endpoints, Intersections, Midpoints), and explicit snap-target locking.
+     */
+    fun resolveTouchSnap(
+        rawWorldPoint: Vec2,
+        anchorPoint: Vec2?,
+        entities: List<CadEntity>,
+        blocks: Map<String, CadBlockDefinition>,
+        visibleLayerNames: Set<String>,
+        snapSettings: SnapSettings,
+        snapToleranceWorld: Double,
+        spatialIndex: CadSpatialIndex? = null,
+        previousSnap: SnapResult? = null,
+        lockedSnap: SnapResult? = null,
+        candidateCycleIndex: Int = 0,
+        hysteresisFactor: Double = 1.45
+    ): TouchSnapResolution {
+        if (lockedSnap != null && lockedSnap.osnapType != null) {
+            val pinned = lockedSnap.copy(
+                isLocked = true,
+                label = lockedSnap.osnapType.shortCode
+            )
+            return TouchSnapResolution(snap = pinned, candidates = listOf(SnapCandidate(lockedSnap.osnapType, lockedSnap.point, lockedSnap.entityId)))
+        }
+
+        val queryRadius = snapToleranceWorld * 3.5
+        val visibleNearbyEntities = queryVisibleNearbyEntities(
+            rawWorldPoint = rawWorldPoint,
+            entities = entities,
+            visibleLayerNames = visibleLayerNames,
+            queryRadius = queryRadius,
+            spatialIndex = spatialIndex
+        )
+
+        var sortedCandidates: List<SnapCandidate> = emptyList()
+        var bestCandidate: SnapCandidate? = null
+
+        if (snapSettings.osnapEnabled && snapSettings.enabledOsnaps.isNotEmpty()) {
+            val rawCandidates = mutableListOf<SnapCandidate>()
+            val scratch = mutableListOf<Pair<OsnapType, Vec2>>()
+
+            for (entity in visibleNearbyEntities) {
+                if (GeometryEngine.distanceToEntity(rawWorldPoint, entity, blocks) > queryRadius) {
+                    continue
+                }
+                scratch.clear()
+                collectEntityOsnaps(entity, anchorPoint, rawWorldPoint, snapSettings.enabledOsnaps, blocks, scratch)
+                for ((type, pt) in scratch) {
+                    rawCandidates.add(SnapCandidate(type, pt, entity.id))
+                }
+            }
+
+            if (OsnapType.INTERSECTION in snapSettings.enabledOsnaps) {
+                scratch.clear()
+                collectIntersections(rawWorldPoint, visibleNearbyEntities, blocks, snapToleranceWorld * 2.5, scratch)
+                for ((type, pt) in scratch) {
+                    rawCandidates.add(SnapCandidate(type, pt))
+                }
+            }
+
+            val inAperture = rawCandidates.filter { it.point.distanceTo(rawWorldPoint) <= snapToleranceWorld }
+            sortedCandidates = deduplicateAndSortCandidates(rawWorldPoint, inAperture, snapToleranceWorld)
+
+            // Prefer geometric precision points (END, INT, MID, CEN, QUA, PER, TAN) over NEAREST
+            val precisionCandidates = sortedCandidates.filter { it.osnapType != OsnapType.NEAREST }
+            val activePool = if (precisionCandidates.isNotEmpty()) precisionCandidates else sortedCandidates
+
+            if (activePool.isNotEmpty()) {
+                val idx = ((candidateCycleIndex % activePool.size) + activePool.size) % activePool.size
+                bestCandidate = activePool[idx]
+            }
+
+            // Magnetic hysteresis: hold previous ENDPOINT / INTERSECTION / MIDPOINT lock across slight finger tremor
+            val prevType = previousSnap?.osnapType
+            if (prevType != null && prevType != OsnapType.NEAREST && prevType in snapSettings.enabledOsnaps && candidateCycleIndex == 0) {
+                val prevDist = rawWorldPoint.distanceTo(previousSnap.point)
+                if (prevDist <= snapToleranceWorld * hysteresisFactor) {
+                    val curBest = bestCandidate
+                    val shouldHoldPrev = curBest == null ||
+                        curBest.point.distanceTo(previousSnap.point) < 1e-4 ||
+                        rawWorldPoint.distanceTo(curBest.point) > prevDist * 0.55
+                    if (shouldHoldPrev) {
+                        val held = SnapResult(
+                            point = previousSnap.point,
+                            osnapType = prevType,
+                            trackingGuide = previousSnap.trackingGuide,
+                            label = prevType.shortCode,
+                            entityId = previousSnap.entityId,
+                            isLocked = true,
+                            candidateCount = sortedCandidates.size.coerceAtLeast(1)
+                        )
+                        return TouchSnapResolution(snap = held, candidates = sortedCandidates)
+                    }
+                }
+            }
+        }
+
+        if (bestCandidate != null) {
+            val snapped = SnapResult(
+                point = bestCandidate.point,
+                osnapType = bestCandidate.osnapType,
+                trackingGuide = null,
+                label = bestCandidate.osnapType.shortCode,
+                entityId = bestCandidate.entityId,
+                isLocked = true,
+                candidateCount = sortedCandidates.size
+            )
+            return TouchSnapResolution(snap = snapped, candidates = sortedCandidates)
+        }
+
+        // Fall back to Ortho / Polar / Extension / Grid constraints when no OSNAP locked
+        val constrained = resolveConstraintFallback(
+            rawWorldPoint = rawWorldPoint,
+            anchorPoint = anchorPoint,
+            visibleNearbyEntities = visibleNearbyEntities,
+            snapSettings = snapSettings,
+            snapToleranceWorld = snapToleranceWorld
+        )
+        return TouchSnapResolution(snap = constrained, candidates = sortedCandidates)
     }
 
     fun resolveSnap(
@@ -101,18 +232,33 @@ object SnapEngine {
         snapSettings: SnapSettings,
         snapToleranceWorld: Double,
         spatialIndex: CadSpatialIndex? = null
-    ): SnapResult {
-        var bestPoint = rawWorldPoint
-        var bestOsnap: OsnapType? = null
-        var bestDist = snapToleranceWorld
-        var trackingGuide: Pair<Vec2, Vec2>? = null
+    ): SnapResult = resolveTouchSnap(
+        rawWorldPoint = rawWorldPoint,
+        anchorPoint = anchorPoint,
+        entities = entities,
+        blocks = blocks,
+        visibleLayerNames = visibleLayerNames,
+        snapSettings = snapSettings,
+        snapToleranceWorld = snapToleranceWorld,
+        spatialIndex = spatialIndex,
+        previousSnap = null,
+        lockedSnap = null,
+        candidateCycleIndex = 0,
+        hysteresisFactor = 1.0
+    ).snap
 
+    private fun queryVisibleNearbyEntities(
+        rawWorldPoint: Vec2,
+        entities: List<CadEntity>,
+        visibleLayerNames: Set<String>,
+        queryRadius: Double,
+        spatialIndex: CadSpatialIndex?
+    ): List<CadEntity> {
         val visibleUpper = visibleLayerNames.asSequence().map { it.uppercase() }.toSet()
         fun isLayerVisible(layerName: String): Boolean =
             layerName in visibleLayerNames || layerName.uppercase() in visibleUpper
 
-        val queryRadius = snapToleranceWorld * 3.5
-        val visibleNearbyEntities: List<CadEntity> = if (spatialIndex != null && spatialIndex.entityCount == entities.size) {
+        return if (spatialIndex != null && spatialIndex.entityCount == entities.size) {
             val box = Bounds2D(
                 rawWorldPoint.x - queryRadius,
                 rawWorldPoint.y - queryRadius,
@@ -131,109 +277,104 @@ object SnapEngine {
         } else {
             entities.filter { isLayerVisible(it.layerName) }
         }
+    }
 
-        // 1. Apply OSNAP candidates (precise geometric points beat NEAREST)
-        if (snapSettings.osnapEnabled && snapSettings.enabledOsnaps.isNotEmpty()) {
-            val candidates = mutableListOf<Pair<OsnapType, Vec2>>()
-
-            for (entity in visibleNearbyEntities) {
-                if (GeometryEngine.distanceToEntity(rawWorldPoint, entity, blocks) > queryRadius) {
-                    continue
-                }
-                collectEntityOsnaps(entity, anchorPoint, rawWorldPoint, snapSettings.enabledOsnaps, blocks, candidates)
-            }
-
-            if (OsnapType.INTERSECTION in snapSettings.enabledOsnaps) {
-                collectIntersections(rawWorldPoint, visibleNearbyEntities, blocks, snapToleranceWorld * 2.5, candidates)
-            }
-
-            for ((type, pt) in candidates) {
-                if (type == OsnapType.NEAREST) continue
-                val d = rawWorldPoint.distanceTo(pt)
-                if (d < bestDist - 1e-6 || (abs(d - bestDist) <= 1e-6 && snapPriority(type) > snapPriority(bestOsnap))) {
-                    bestDist = d
-                    bestPoint = pt
-                    bestOsnap = type
+    private fun deduplicateAndSortCandidates(
+        rawWorldPoint: Vec2,
+        candidates: List<SnapCandidate>,
+        tolerance: Double
+    ): List<SnapCandidate> {
+        if (candidates.isEmpty()) return emptyList()
+        val sorted = candidates.sortedWith(
+            Comparator { a, b ->
+                val da = a.point.distanceTo(rawWorldPoint)
+                val db = b.point.distanceTo(rawWorldPoint)
+                val pa = snapPriority(a.osnapType)
+                val pb = snapPriority(b.osnapType)
+                // If both points are well within touch tolerance and close to each other, let precision priority lead
+                when {
+                    abs(da - db) <= max(1e-5, tolerance * 0.12) && pa != pb -> pb.compareTo(pa)
+                    da != db -> da.compareTo(db)
+                    else -> pb.compareTo(pa)
                 }
             }
-            if (bestOsnap == null) {
-                for ((type, pt) in candidates) {
-                    if (type != OsnapType.NEAREST) continue
-                    val d = rawWorldPoint.distanceTo(pt)
-                    if (d < bestDist) {
-                        bestDist = d
-                        bestPoint = pt
-                        bestOsnap = type
+        )
+        val deduped = ArrayList<SnapCandidate>(sorted.size)
+        for (c in sorted) {
+            val dup = deduped.any { it.osnapType == c.osnapType && it.point.distanceTo(c.point) < 1e-4 }
+            if (!dup) deduped.add(c)
+        }
+        return deduped
+    }
+
+    private fun resolveConstraintFallback(
+        rawWorldPoint: Vec2,
+        anchorPoint: Vec2?,
+        visibleNearbyEntities: List<CadEntity>,
+        snapSettings: SnapSettings,
+        snapToleranceWorld: Double
+    ): SnapResult {
+        var constrained = rawWorldPoint
+        var trackingGuide: Pair<Vec2, Vec2>? = null
+        var bestOsnap: OsnapType? = null
+
+        if (anchorPoint != null) {
+            if (snapSettings.orthoMode) {
+                val dx = abs(rawWorldPoint.x - anchorPoint.x)
+                val dy = abs(rawWorldPoint.y - anchorPoint.y)
+                constrained = if (dx >= dy) {
+                    Vec2(rawWorldPoint.x, anchorPoint.y)
+                } else {
+                    Vec2(anchorPoint.x, rawWorldPoint.y)
+                }
+                trackingGuide = anchorPoint to constrained
+            } else if (snapSettings.polarTracking && snapSettings.polarIncrementDeg > 0.0) {
+                val v = rawWorldPoint - anchorPoint
+                val dist = v.length()
+                if (dist > 1e-4) {
+                    val angleDeg = v.angleDeg()
+                    val inc = snapSettings.polarIncrementDeg
+                    val nearestPolar = round(angleDeg / inc) * inc
+                    if (abs(angleDeg - nearestPolar) <= 5.5) {
+                        constrained = Vec2.fromPolar(anchorPoint, dist, nearestPolar)
+                        val farGuide = Vec2.fromPolar(anchorPoint, dist + 200.0, nearestPolar)
+                        trackingGuide = anchorPoint to farGuide
                     }
                 }
             }
         }
 
-        // 2. If no OSNAP locked, apply Ortho / Polar Tracking / Extension / Grid Snap
-        if (bestOsnap == null) {
-            var constrained = rawWorldPoint
-
-            if (anchorPoint != null) {
-                if (snapSettings.orthoMode) {
-                    val dx = abs(rawWorldPoint.x - anchorPoint.x)
-                    val dy = abs(rawWorldPoint.y - anchorPoint.y)
-                    constrained = if (dx >= dy) {
-                        Vec2(rawWorldPoint.x, anchorPoint.y)
-                    } else {
-                        Vec2(anchorPoint.x, rawWorldPoint.y)
-                    }
-                    trackingGuide = anchorPoint to constrained
-                } else if (snapSettings.polarTracking && snapSettings.polarIncrementDeg > 0.0) {
-                    val v = rawWorldPoint - anchorPoint
-                    val dist = v.length()
-                    if (dist > 1e-4) {
-                        val angleDeg = v.angleDeg()
-                        val inc = snapSettings.polarIncrementDeg
-                        val nearestPolar = round(angleDeg / inc) * inc
-                        if (abs(angleDeg - nearestPolar) <= 5.5) {
-                            constrained = Vec2.fromPolar(anchorPoint, dist, nearestPolar)
-                            val farGuide = Vec2.fromPolar(anchorPoint, dist + 200.0, nearestPolar)
-                            trackingGuide = anchorPoint to farGuide
-                        }
+        if (snapSettings.osnapEnabled && OsnapType.EXTENSION in snapSettings.enabledOsnaps && trackingGuide == null) {
+            for (entity in visibleNearbyEntities) {
+                if (entity is CadLine) {
+                    val dir = (entity.end - entity.start).normalized()
+                    val (d, proj) = GeometryEngine.pointToInfiniteLineDistance(constrained, entity.start, dir, rayOnly = false)
+                    if (d < snapToleranceWorld * 0.55) {
+                        constrained = proj
+                        bestOsnap = OsnapType.EXTENSION
+                        val fromEnd = if (proj.distanceTo(entity.start) < proj.distanceTo(entity.end)) entity.start else entity.end
+                        trackingGuide = fromEnd to proj
+                        break
                     }
                 }
             }
+        }
 
-            // Extension snap along nearby line directions
-            if (snapSettings.osnapEnabled && OsnapType.EXTENSION in snapSettings.enabledOsnaps && trackingGuide == null) {
-                for (entity in visibleNearbyEntities) {
-                    if (entity is CadLine) {
-                        val dir = (entity.end - entity.start).normalized()
-                        val (d, proj) = GeometryEngine.pointToInfiniteLineDistance(constrained, entity.start, dir, rayOnly = false)
-                        if (d < snapToleranceWorld * 0.55) {
-                            constrained = proj
-                            bestOsnap = OsnapType.EXTENSION
-                            val fromEnd = if (proj.distanceTo(entity.start) < proj.distanceTo(entity.end)) entity.start else entity.end
-                            trackingGuide = fromEnd to proj
-                            break
-                        }
-                    }
-                }
-            }
-
-            if (snapSettings.gridSnapEnabled &&
-                snapSettings.effectiveSnapX > 1e-6 &&
-                snapSettings.effectiveSnapY > 1e-6 &&
-                bestOsnap == null
-            ) {
-                val stepX = snapSettings.effectiveSnapX
-                val stepY = snapSettings.effectiveSnapY
-                constrained = Vec2(
-                    round(constrained.x / stepX) * stepX,
-                    round(constrained.y / stepY) * stepY
-                )
-            }
-
-            bestPoint = constrained
+        if (snapSettings.gridSnapEnabled &&
+            snapSettings.effectiveSnapX > 1e-6 &&
+            snapSettings.effectiveSnapY > 1e-6 &&
+            bestOsnap == null
+        ) {
+            val stepX = snapSettings.effectiveSnapX
+            val stepY = snapSettings.effectiveSnapY
+            constrained = Vec2(
+                round(constrained.x / stepX) * stepX,
+                round(constrained.y / stepY) * stepY
+            )
         }
 
         return SnapResult(
-            point = bestPoint,
+            point = constrained,
             osnapType = bestOsnap,
             trackingGuide = trackingGuide,
             label = bestOsnap?.shortCode
@@ -452,11 +593,13 @@ object SnapEngine {
         out: MutableList<Pair<OsnapType, Vec2>>
     ) {
         val nearby = entities.filter { GeometryEngine.distanceToEntity(cursor, it, blocks) <= radius }.take(24)
+        val seen = ArrayList<Vec2>(16)
         for (i in nearby.indices) {
             for (j in i + 1 until nearby.size) {
                 val pts = GeometryEngine.entityIntersections(nearby[i], nearby[j], blocks)
                 for (pt in pts) {
-                    if (pt.distanceTo(cursor) <= radius * 1.6) {
+                    if (pt.distanceTo(cursor) <= radius * 1.6 && seen.none { it.distanceTo(pt) < 1e-4 }) {
+                        seen.add(pt)
                         out.add(OsnapType.INTERSECTION to pt)
                     }
                 }

@@ -4,6 +4,7 @@ import com.example.cad.engine.ActiveTool
 import com.example.cad.engine.CadToolExecutor
 import com.example.cad.engine.CommandProcessor
 import com.example.cad.engine.DrawTool
+import com.example.cad.engine.LayerManagerService
 import com.example.cad.engine.MeasureTool
 import com.example.cad.engine.ModifyTool
 import com.example.cad.engine.ParsedCliInput
@@ -378,8 +379,9 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             addSeparator()
             add(item("Open DXF / DWG... (Ctrl+O)") { openDrawingDialog() })
             add(item("Save DXF... (Ctrl+S)") { saveDxfDialog() })
-            add(item("Export SVG...") { exportSvgDialog() })
-            add(item("Export PNG...") { exportPngDialog() })
+            add(item("Export with Settings (PDF / SVG / PNG)...") { exportWithSettingsDialog() })
+            add(item("Quick Export SVG...") { exportSvgDialog() })
+            add(item("Quick Export PNG...") { exportPngDialog() })
             addSeparator()
             add(item("Plot Preview... (Ctrl+P)") { DesktopDialogs.showPlotPreviewDialog(this@MobileCadFrame, doc) })
         })
@@ -932,7 +934,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     }
 
     private fun visibleLayerSet(): Set<String> =
-        doc.layers.filter { it.isOn && !it.isFrozen }.map { it.name }.toSet()
+        LayerManagerService.visibleLayerNames(doc)
 
     private fun findSelectedGripAt(wp: Vec2): Pair<String, Int>? {
         val tol = max(1.0, 12.0 / viewport.zoom)
@@ -972,7 +974,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     }
 
     private fun eraseSelectedEntities() {
-        val locked = doc.layers.filter { it.isLocked }.map { it.name }.toSet()
+        val locked = LayerManagerService.lockedLayerNames(doc)
         val removedCount = doc.entities.count { it.isSelected && it.layerName !in locked }
         if (removedCount == 0) return
         applyDocumentChange("ERASE") { cur ->
@@ -1279,6 +1281,25 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         savedFile = file
         doc = doc.copy(isDirty = false)
         promptLabel.text = "Saved DXF to ${file.name}"
+    }
+
+    private fun exportWithSettingsDialog() {
+        DesktopDialogs.showExportConfigDialog(this, doc) { cfg ->
+            val ext = cfg.format.extension
+            val fc = JFileChooser().apply {
+                selectedFile = File("${doc.name}.$ext")
+                fileFilter = FileNameExtensionFilter("${cfg.format.label} (*.$ext)", ext)
+            }
+            if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return@showExportConfigDialog
+            var f = fc.selectedFile
+            if (!f.name.endsWith(".$ext", true)) f = File(f.parentFile, "${f.name}.$ext")
+            try {
+                DesktopRenderer.exportDocument(doc, f, cfg)
+                promptLabel.text = "Exported ${f.name} (${cfg.summaryDescription()})"
+            } catch (ex: Exception) {
+                JOptionPane.showMessageDialog(this, "Export failed:\n${ex.message}", "Export Error", JOptionPane.ERROR_MESSAGE)
+            }
+        }
     }
 
     private fun exportSvgDialog() {

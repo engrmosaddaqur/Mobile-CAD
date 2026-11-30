@@ -1,5 +1,6 @@
 package com.example.cad.geometry
 
+import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadBlockDefinition
 import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
@@ -8,6 +9,7 @@ import com.example.cad.model.SnapSettings
 import com.example.cad.model.Vec2
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.round
@@ -20,7 +22,75 @@ data class SnapResult(
     val label: String? = null
 )
 
+data class SnapCandidate(
+    val osnapType: OsnapType,
+    val point: Vec2,
+    val entityId: String? = null
+)
+
 object SnapEngine {
+
+    fun detectOsnapCandidates(
+        rawWorldPoint: Vec2,
+        anchorPoint: Vec2?,
+        entities: List<CadEntity>,
+        blocks: Map<String, CadBlockDefinition>,
+        visibleLayerNames: Set<String>,
+        enabledOsnaps: Set<OsnapType>,
+        snapToleranceWorld: Double,
+        spatialIndex: CadSpatialIndex? = null
+    ): List<SnapCandidate> {
+        if (enabledOsnaps.isEmpty() || entities.isEmpty()) return emptyList()
+
+        val visibleUpper = visibleLayerNames.asSequence().map { it.uppercase() }.toSet()
+        fun isLayerVisible(layerName: String): Boolean =
+            layerName in visibleLayerNames || layerName.uppercase() in visibleUpper
+
+        val queryRadius = snapToleranceWorld * 3.5
+        val visibleNearbyEntities: List<CadEntity> = if (spatialIndex != null && spatialIndex.entityCount == entities.size) {
+            val box = Bounds2D(
+                rawWorldPoint.x - queryRadius,
+                rawWorldPoint.y - queryRadius,
+                rawWorldPoint.x + queryRadius,
+                rawWorldPoint.y + queryRadius
+            )
+            val hits = IntArrayList(64)
+            val stamp = spatialIndex.newStampBuffer()
+            spatialIndex.queryBounds(box, hits, stamp, 1)
+            val out = ArrayList<CadEntity>(hits.size)
+            for (k in 0 until hits.size) {
+                val e = entities[hits[k]]
+                if (isLayerVisible(e.layerName)) out.add(e)
+            }
+            out
+        } else {
+            entities.filter { isLayerVisible(it.layerName) }
+        }
+
+        val rawCandidates = mutableListOf<Pair<OsnapType, Vec2>>()
+        val candidateList = mutableListOf<SnapCandidate>()
+
+        for (entity in visibleNearbyEntities) {
+            if (GeometryEngine.distanceToEntity(rawWorldPoint, entity, blocks) > queryRadius) {
+                continue
+            }
+            rawCandidates.clear()
+            collectEntityOsnaps(entity, anchorPoint, rawWorldPoint, enabledOsnaps, blocks, rawCandidates)
+            for ((type, pt) in rawCandidates) {
+                candidateList.add(SnapCandidate(type, pt, entity.id))
+            }
+        }
+
+        if (OsnapType.INTERSECTION in enabledOsnaps) {
+            rawCandidates.clear()
+            collectIntersections(rawWorldPoint, visibleNearbyEntities, blocks, snapToleranceWorld * 2.5, rawCandidates)
+            for ((type, pt) in rawCandidates) {
+                candidateList.add(SnapCandidate(type, pt))
+            }
+        }
+
+        return candidateList
+    }
 
     fun resolveSnap(
         rawWorldPoint: Vec2,
@@ -37,9 +107,13 @@ object SnapEngine {
         var bestDist = snapToleranceWorld
         var trackingGuide: Pair<Vec2, Vec2>? = null
 
+        val visibleUpper = visibleLayerNames.asSequence().map { it.uppercase() }.toSet()
+        fun isLayerVisible(layerName: String): Boolean =
+            layerName in visibleLayerNames || layerName.uppercase() in visibleUpper
+
         val queryRadius = snapToleranceWorld * 3.5
         val visibleNearbyEntities: List<CadEntity> = if (spatialIndex != null && spatialIndex.entityCount == entities.size) {
-            val box = com.example.cad.model.Bounds2D(
+            val box = Bounds2D(
                 rawWorldPoint.x - queryRadius,
                 rawWorldPoint.y - queryRadius,
                 rawWorldPoint.x + queryRadius,
@@ -51,14 +125,14 @@ object SnapEngine {
             val out = ArrayList<CadEntity>(hits.size)
             for (k in 0 until hits.size) {
                 val e = entities[hits[k]]
-                if (e.layerName in visibleLayerNames) out.add(e)
+                if (isLayerVisible(e.layerName)) out.add(e)
             }
             out
         } else {
-            entities.filter { it.layerName in visibleLayerNames }
+            entities.filter { isLayerVisible(it.layerName) }
         }
 
-        // 1. Apply OSNAP candidates
+        // 1. Apply OSNAP candidates (precise geometric points beat NEAREST)
         if (snapSettings.osnapEnabled && snapSettings.enabledOsnaps.isNotEmpty()) {
             val candidates = mutableListOf<Pair<OsnapType, Vec2>>()
 
@@ -76,7 +150,7 @@ object SnapEngine {
             for ((type, pt) in candidates) {
                 if (type == OsnapType.NEAREST) continue
                 val d = rawWorldPoint.distanceTo(pt)
-                if (d < bestDist) {
+                if (d < bestDist - 1e-6 || (abs(d - bestDist) <= 1e-6 && snapPriority(type) > snapPriority(bestOsnap))) {
                     bestDist = d
                     bestPoint = pt
                     bestOsnap = type
@@ -166,6 +240,19 @@ object SnapEngine {
         )
     }
 
+    private fun snapPriority(type: OsnapType?): Int = when (type) {
+        OsnapType.ENDPOINT -> 9
+        OsnapType.INTERSECTION -> 8
+        OsnapType.MIDPOINT -> 7
+        OsnapType.CENTER -> 6
+        OsnapType.QUADRANT -> 5
+        OsnapType.PERPENDICULAR -> 4
+        OsnapType.TANGENT -> 3
+        OsnapType.EXTENSION -> 2
+        OsnapType.NEAREST -> 1
+        null -> 0
+    }
+
     private fun collectEntityOsnaps(
         entity: CadEntity,
         anchor: Vec2?,
@@ -207,6 +294,21 @@ object SnapEngine {
                         out.add(OsnapType.MIDPOINT to (entity.points[i] + entity.points[(i + 1) % entity.points.size]) * 0.5)
                     }
                 }
+                if (OsnapType.PERPENDICULAR in enabled && anchor != null && entity.points.size >= 2) {
+                    val count = if (entity.isClosed) entity.points.size else entity.points.size - 1
+                    for (i in 0 until count) {
+                        val a = entity.points[i]
+                        val b = entity.points[(i + 1) % entity.points.size]
+                        val ab = b - a
+                        val lenSq = ab.lengthSquared()
+                        if (lenSq > 1e-9) {
+                            val t = (anchor - a).dot(ab) / lenSq
+                            if (t in 0.0..1.0) {
+                                out.add(OsnapType.PERPENDICULAR to (a + ab * t))
+                            }
+                        }
+                    }
+                }
                 if (OsnapType.NEAREST in enabled) {
                     out.add(OsnapType.NEAREST to GeometryEngine.nearestPointOnEntity(cursor, entity, blocks).second)
                 }
@@ -243,10 +345,17 @@ object SnapEngine {
                     val sweep = GeometryEngine.normalizeSweepDeg(entity.startAngleDeg, entity.endAngleDeg)
                     out.add(OsnapType.MIDPOINT to Vec2.fromPolar(entity.center, entity.radius, entity.startAngleDeg + sweep * 0.5))
                 }
-                if (OsnapType.TANGENT in enabled && anchor != null) {
-                    collectCircleTangents(anchor, entity.center, entity.radius).forEach {
-                        out.add(OsnapType.TANGENT to it)
+                if (OsnapType.QUADRANT in enabled) {
+                    listOf(0.0, 90.0, 180.0, 270.0).forEach { qDeg ->
+                        if (GeometryEngine.isAngleOnArc(qDeg, entity)) {
+                            out.add(OsnapType.QUADRANT to Vec2.fromPolar(entity.center, entity.radius, qDeg))
+                        }
                     }
+                }
+                if (OsnapType.TANGENT in enabled && anchor != null) {
+                    collectCircleTangents(anchor, entity.center, entity.radius)
+                        .filter { GeometryEngine.isAngleOnArc((it - entity.center).angleDeg(), entity) }
+                        .forEach { out.add(OsnapType.TANGENT to it) }
                 }
                 if (OsnapType.NEAREST in enabled) {
                     out.add(OsnapType.NEAREST to GeometryEngine.nearestPointOnEntity(cursor, entity, blocks).second)
@@ -254,9 +363,19 @@ object SnapEngine {
             }
             is CadEllipse -> {
                 if (OsnapType.CENTER in enabled) out.add(OsnapType.CENTER to entity.center)
+                val minorOffset = entity.majorAxisEndOffset.perpendicular() * entity.minorToMajorRatio
                 if (OsnapType.QUADRANT in enabled) {
                     out.add(OsnapType.QUADRANT to (entity.center + entity.majorAxisEndOffset))
                     out.add(OsnapType.QUADRANT to (entity.center - entity.majorAxisEndOffset))
+                    out.add(OsnapType.QUADRANT to (entity.center + minorOffset))
+                    out.add(OsnapType.QUADRANT to (entity.center - minorOffset))
+                }
+                if (OsnapType.ENDPOINT in enabled && abs((entity.endParamRad - entity.startParamRad) - 2.0 * PI) > 1e-4) {
+                    val sampled = GeometryEngine.sampleEllipsePoints(entity, 48)
+                    if (sampled.size >= 2) {
+                        out.add(OsnapType.ENDPOINT to sampled.first())
+                        out.add(OsnapType.ENDPOINT to sampled.last())
+                    }
                 }
             }
             is CadSpline -> {
@@ -264,10 +383,27 @@ object SnapEngine {
                     out.add(OsnapType.ENDPOINT to entity.controlPoints.first())
                     out.add(OsnapType.ENDPOINT to entity.controlPoints.last())
                 }
+                if (OsnapType.MIDPOINT in enabled && entity.controlPoints.size >= 2) {
+                    val sampled = GeometryEngine.sampleSplinePoints(entity, 8)
+                    if (sampled.isNotEmpty()) {
+                        out.add(OsnapType.MIDPOINT to sampled[sampled.size / 2])
+                    }
+                }
             }
             is CadPoint -> {
                 if (OsnapType.ENDPOINT in enabled || OsnapType.NEAREST in enabled) {
                     out.add(OsnapType.ENDPOINT to entity.position)
+                }
+            }
+            is CadRay -> {
+                if (OsnapType.ENDPOINT in enabled) out.add(OsnapType.ENDPOINT to entity.origin)
+                if (OsnapType.NEAREST in enabled) {
+                    out.add(OsnapType.NEAREST to GeometryEngine.pointToInfiniteLineDistance(cursor, entity.origin, entity.direction, rayOnly = true).second)
+                }
+            }
+            is CadXLine -> {
+                if (OsnapType.NEAREST in enabled) {
+                    out.add(OsnapType.NEAREST to GeometryEngine.pointToInfiniteLineDistance(cursor, entity.origin, entity.direction, rayOnly = false).second)
                 }
             }
             is CadBlockReference -> {
@@ -285,8 +421,15 @@ object SnapEngine {
                     out.add(OsnapType.ENDPOINT to entity.p2)
                     out.add(OsnapType.ENDPOINT to entity.dimLinePoint)
                 }
+                if (OsnapType.MIDPOINT in enabled) {
+                    out.add(OsnapType.MIDPOINT to (entity.p1 + entity.p2) * 0.5)
+                }
             }
-            else -> Unit
+            is CadText -> {
+                if (OsnapType.ENDPOINT in enabled) {
+                    out.add(OsnapType.ENDPOINT to entity.position)
+                }
+            }
         }
     }
 
@@ -294,7 +437,7 @@ object SnapEngine {
         val d = from.distanceTo(center)
         if (d <= radius + 1e-6) return emptyList()
         val baseAngle = atan2(from.y - center.y, from.x - center.x)
-        val alpha = kotlin.math.acos((radius / d).coerceIn(-1.0, 1.0))
+        val alpha = acos((radius / d).coerceIn(-1.0, 1.0))
         return listOf(
             Vec2(center.x + radius * cos(baseAngle + alpha), center.y + radius * sin(baseAngle + alpha)),
             Vec2(center.x + radius * cos(baseAngle - alpha), center.y + radius * sin(baseAngle - alpha))
@@ -308,23 +451,13 @@ object SnapEngine {
         radius: Double,
         out: MutableList<Pair<OsnapType, Vec2>>
     ) {
-        val nearby = entities.filter { GeometryEngine.distanceToEntity(cursor, it, blocks) <= radius }.take(16)
+        val nearby = entities.filter { GeometryEngine.distanceToEntity(cursor, it, blocks) <= radius }.take(24)
         for (i in nearby.indices) {
             for (j in i + 1 until nearby.size) {
-                val e1 = nearby[i]
-                val e2 = nearby[j]
-                if (e1 is CadCircle && e2 is CadCircle) {
-                    GeometryEngine.circleCircleIntersections(e1.center, e1.radius, e2.center, e2.radius)
-                        .forEach { out.add(OsnapType.INTERSECTION to it) }
-                } else {
-                    val segs1 = GeometryEngine.entityToSegments(e1, blocks)
-                    val segs2 = GeometryEngine.entityToSegments(e2, blocks)
-                    for ((a1, b1) in segs1) {
-                        for ((a2, b2) in segs2) {
-                            GeometryEngine.segmentIntersection(a1, b1, a2, b2)?.let {
-                                out.add(OsnapType.INTERSECTION to it)
-                            }
-                        }
+                val pts = GeometryEngine.entityIntersections(nearby[i], nearby[j], blocks)
+                for (pt in pts) {
+                    if (pt.distanceTo(cursor) <= radius * 1.6) {
+                        out.add(OsnapType.INTERSECTION to pt)
                     }
                 }
             }

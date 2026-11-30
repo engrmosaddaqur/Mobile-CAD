@@ -11,6 +11,8 @@ import com.example.cad.io.DwgEngine
 import com.example.cad.io.DwgOperationResult
 import com.example.cad.io.DxfParser
 import com.example.cad.io.DxfWriter
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
 import com.example.cad.io.SampleDrawings
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadSourceFormat
@@ -268,26 +270,16 @@ class CadFileRepository(
         }
     }
 
-    suspend fun exportToUri(doc: CadDocument, uri: Uri, format: ExportFormat): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun exportToUri(doc: CadDocument, uri: Uri, format: ExportFormat): Result<String> =
+        exportToUri(doc, uri, ExportConfig(format = format))
+
+    suspend fun exportToUri(doc: CadDocument, uri: Uri, config: ExportConfig): Result<String> = withContext(Dispatchers.IO) {
         return@withContext runCatching {
             val out = context.contentResolver.openOutputStream(uri)
                 ?: error("Unable to open destination file for writing.")
             out.use { os ->
-                when (format) {
-                    ExportFormat.DXF -> DxfWriter.write(doc, os)
-                    ExportFormat.DWG -> {
-                        val ok = DwgEngine.writeDwg(doc, os)
-                        if (!ok) {
-                            error("Binary DWG writing requires native LibreDWG / ODA SDK. Use DXF export for full AutoCAD/BricsCAD compatibility.")
-                        }
-                    }
-                    ExportFormat.PDF -> CadExportEngine.exportToPdf(doc, os, whitePaper = true)
-                    ExportFormat.SVG -> CadExportEngine.exportToSvg(doc, os, whiteBackground = false)
-                    ExportFormat.PNG -> CadExportEngine.exportToRaster(doc, os, Bitmap.CompressFormat.PNG)
-                    ExportFormat.JPG -> CadExportEngine.exportToRaster(doc, os, Bitmap.CompressFormat.JPEG)
-                }
+                CadExportEngine.exportDocument(doc, os, config)
             }
-            "Exported ${doc.name}.${format.extension} successfully."
         }
     }
 
@@ -304,13 +296,4 @@ class CadFileRepository(
     companion object {
         private val seedMutex = Mutex()
     }
-}
-
-enum class ExportFormat(val extension: String, val mimeType: String, val label: String) {
-    DXF("dxf", "application/dxf", "AutoCAD DXF (AC1024)"),
-    DWG("dwg", "application/acad", "DWG (Requires Native Writer)"),
-    PDF("pdf", "application/pdf", "Vector PDF"),
-    SVG("svg", "image/svg+xml", "Vector SVG"),
-    PNG("png", "image/png", "PNG Image"),
-    JPG("jpg", "image/jpeg", "JPG Image")
 }

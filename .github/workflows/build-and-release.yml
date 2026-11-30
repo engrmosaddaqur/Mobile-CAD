@@ -2,7 +2,6 @@ name: Build & Release MOBILE CAD (APK + Windows EXE)
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +30,15 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Verify Gradle 9.3.1 on PATH
+        run: |
+          if ! command -v gradle >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/gradle-9.3.1-bin.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
+            unzip -q /tmp/gradle-9.3.1-bin.zip -d /opt
+            echo "/opt/gradle-9.3.1/bin" >> "$GITHUB_PATH"
+          fi
+          gradle --version
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
@@ -38,6 +46,8 @@ jobs:
         run: |
           set -e
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK_DIR"
+          export ANDROID_SDK_ROOT="$SDK_DIR"
           if [ -d "$SDK_DIR" ] && [ ! -w "$SDK_DIR" ]; then
             sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR" || true
           fi
@@ -47,12 +57,13 @@ jobs:
 
           SDKMANAGER=$(command -v sdkmanager 2>/dev/null || find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
           if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-            "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
-            MINOR_PKG=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-36\.[0-9]+' | head -n 1 || true)
+            echo "Using sdkmanager: $SDKMANAGER (SDK_DIR=$SDK_DIR)"
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "cmdline-tools;latest" "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+            MINOR_PKG=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | grep -oE 'platforms;android-36\.[0-9]+' | head -n 1 || true)
             if [ -n "$MINOR_PKG" ]; then
               echo "Installing minor platform package: $MINOR_PKG"
-              yes | "$SDKMANAGER" --install "$MINOR_PKG"
+              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$MINOR_PKG" || true
             fi
           fi
 
@@ -86,13 +97,13 @@ jobs:
           if-no-files-found: error
 
   build-windows-exe:
-    name: Build Windows EXE
+    name: Build Windows EXE (Installer + Portable)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
+      - name: Set up JDK 21 for Gradle Build
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -103,10 +114,20 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Verify Gradle on PATH
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gradle -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest -Uri "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip" -OutFile "$env:TEMP\gradle-9.3.1-bin.zip"
+            Expand-Archive -Path "$env:TEMP\gradle-9.3.1-bin.zip" -DestinationPath "C:\gradle" -Force
+            "C:\gradle\gradle-9.3.1\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          gradle --version
+
       - name: Test and Stage Windows Desktop Distribution
         run: gradle :desktop:test :desktop:installDist --no-daemon --stacktrace
 
-      - name: Package Portable Windows EXE via jpackage
+      - name: Package Portable Windows EXE Bundle (zip)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -129,11 +150,57 @@ jobs:
           Compress-Archive -Path "$outDir/MOBILE CAD" -DestinationPath "desktop/build/MOBILE_CAD-windows-x64.zip" -Force
           Get-Item "desktop/build/MOBILE_CAD-windows-x64.zip" | Select-Object Name, Length
 
-      - name: Upload Windows EXE Zip Artifact
+      - name: Set up JDK 24 for WiX v5 EXE Installer Packaging
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 24
+
+      - name: Install WiX Toolset v5 & Build Standalone Windows Installer (.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          $dotnetTools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          $env:PATH = "$dotnetTools;$env:PATH"
+          wix extension add --global WixToolset.Util.wixext/5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
+
+          $distDir = "desktop/build/install/MOBILE CAD/lib"
+          $instDir = "desktop/build/windows-installer"
+          if (Test-Path $instDir) { Remove-Item -Recurse -Force $instDir }
+          jpackage `
+            --type exe `
+            --name "MOBILE CAD" `
+            --input $distDir `
+            --main-jar mobile-cad-desktop.jar `
+            --main-class com.example.desktop.MobileCadWindowsAppKt `
+            --app-version "1.0.0" `
+            --vendor "MOBILE CAD" `
+            --win-dir-chooser `
+            --win-menu `
+            --win-shortcut `
+            --win-per-user-install `
+            --dest $instDir
+          $builtExe = Get-ChildItem -Path $instDir -Filter "*.exe" | Select-Object -First 1
+          if (-not $builtExe) {
+            throw "Expected Windows installer .exe was not generated in $instDir"
+          }
+          Copy-Item $builtExe.FullName "desktop/build/MOBILE_CAD-Setup-1.0.0.exe" -Force
+          Get-Item "desktop/build/MOBILE_CAD-Setup-1.0.0.exe" | Select-Object Name, Length
+
+      - name: Upload Windows Portable Zip Artifact
         uses: actions/upload-artifact@v4
         with:
           name: MOBILE_CAD-windows-x64
           path: desktop/build/MOBILE_CAD-windows-x64.zip
+          if-no-files-found: error
+
+      - name: Upload Windows EXE Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MOBILE_CAD-windows-exe
+          path: desktop/build/MOBILE_CAD-Setup-1.0.0.exe
           if-no-files-found: error
 
   publish-release:
@@ -150,10 +217,16 @@ jobs:
           name: MOBILE_CAD-debug-apk
           path: release-assets
 
-      - name: Download Windows EXE Artifact
+      - name: Download Windows Portable Zip Artifact
         uses: actions/download-artifact@v4
         with:
           name: MOBILE_CAD-windows-x64
+          path: release-assets
+
+      - name: Download Windows EXE Installer Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: MOBILE_CAD-windows-exe
           path: release-assets
 
       - name: Publish Combined GitHub Release (APK + Windows EXE)
@@ -162,13 +235,15 @@ jobs:
         run: |
           set -e
           test -s release-assets/MOBILE_CAD-debug.apk
+          test -s release-assets/MOBILE_CAD-Setup-1.0.0.exe
           test -s release-assets/MOBILE_CAD-windows-x64.zip
           APK_SHA=$(sha256sum release-assets/MOBILE_CAD-debug.apk | awk '{print $1}')
-          EXE_SHA=$(sha256sum release-assets/MOBILE_CAD-windows-x64.zip | awk '{print $1}')
+          SETUP_SHA=$(sha256sum release-assets/MOBILE_CAD-Setup-1.0.0.exe | awk '{print $1}')
+          ZIP_SHA=$(sha256sum release-assets/MOBILE_CAD-windows-x64.zip | awk '{print $1}')
           APK_SIZE=$(du -h release-assets/MOBILE_CAD-debug.apk | awk '{print $1}')
-          EXE_SIZE=$(du -h release-assets/MOBILE_CAD-windows-x64.zip | awk '{print $1}')
+          SETUP_SIZE=$(du -h release-assets/MOBILE_CAD-Setup-1.0.0.exe | awk '{print $1}')
+          ZIP_SIZE=$(du -h release-assets/MOBILE_CAD-windows-x64.zip | awk '{print $1}')
 
-          # Remove previous rolling releases/tags so Latest always updates both binaries atomically
           for TAG in latest latest-apk latest-windows; do
             gh release delete "$TAG" --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
             gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" 2>/dev/null || true
@@ -178,11 +253,13 @@ jobs:
             "Synchronized build from commit \`${GITHUB_SHA}\` (\`${GITHUB_REF_NAME}\`)." \
             "" \
             "- **Android APK:** \`MOBILE_CAD-debug.apk\` (${APK_SIZE}) — SHA256: \`${APK_SHA}\`" \
-            "- **Windows 64-bit EXE Bundle:** \`MOBILE_CAD-windows-x64.zip\` (${EXE_SIZE}, extract and run \`MOBILE CAD.exe\`) — SHA256: \`${EXE_SHA}\`" \
+            "- **Windows 64-bit Installer (.exe):** \`MOBILE_CAD-Setup-1.0.0.exe\` (${SETUP_SIZE}) — SHA256: \`${SETUP_SHA}\`" \
+            "- **Windows 64-bit Portable Bundle (.zip):** \`MOBILE_CAD-windows-x64.zip\` (${ZIP_SIZE}, extract and run \`MOBILE CAD.exe\`) — SHA256: \`${ZIP_SHA}\`" \
             > release_notes.md
 
           gh release create latest \
             release-assets/MOBILE_CAD-debug.apk \
+            release-assets/MOBILE_CAD-Setup-1.0.0.exe \
             release-assets/MOBILE_CAD-windows-x64.zip \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \

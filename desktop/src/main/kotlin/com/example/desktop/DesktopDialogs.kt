@@ -2,6 +2,13 @@ package com.example.desktop
 
 import com.example.cad.geometry.CadFormatter
 import com.example.cad.geometry.GeometryEngine
+import com.example.cad.io.ExportBackgroundMode
+import com.example.cad.io.ExportColorMode
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
+import com.example.cad.io.ExportOrientation
+import com.example.cad.io.ExportPaperSize
+import com.example.cad.io.ExportResolutionPreset
 import com.example.cad.model.AciColors
 import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadDocument
@@ -1346,5 +1353,80 @@ object DesktopDialogs {
         KeyEvent.VK_PLUS, KeyEvent.VK_EQUALS, KeyEvent.VK_ADD -> "PLUS"
         KeyEvent.VK_MINUS, KeyEvent.VK_SUBTRACT -> "MINUS"
         else -> null
+    }
+
+    fun showExportConfigDialog(
+        owner: JFrame,
+        doc: CadDocument,
+        initial: ExportConfig = ExportConfig(),
+        onConfirm: (ExportConfig) -> Unit
+    ) {
+        val dlg = JDialog(owner, "Export Settings — ${doc.name}", true)
+        dlg.layout = BorderLayout(10, 10)
+        dlg.contentPane.background = DesktopTheme.BG_PANEL
+
+        val fmtCombo = DesktopTheme.comboBox(ExportFormat.entries.toTypedArray(), initial.format)
+        val paperCombo = DesktopTheme.comboBox(ExportPaperSize.entries.toTypedArray(), initial.paperSize)
+        val orientCombo = DesktopTheme.comboBox(ExportOrientation.entries.toTypedArray(), initial.orientation)
+        val resCombo = DesktopTheme.comboBox(ExportResolutionPreset.entries.toTypedArray(), initial.resolutionPreset)
+        val bgCombo = DesktopTheme.comboBox(ExportBackgroundMode.entries.toTypedArray(), initial.backgroundMode)
+        val colorCombo = DesktopTheme.comboBox(ExportColorMode.entries.toTypedArray(), initial.colorMode)
+        val plotOnlyChk = DesktopTheme.checkBox("Plottable Layers Only (exclude non-plot layers)", initial.plottableLayersOnly)
+        val titleBlockChk = DesktopTheme.checkBox("Include Title Block & Sheet Border", initial.includeTitleBlock)
+        val gridChk = DesktopTheme.checkBox("Include Drafting Grid", initial.includeGrid)
+
+        val body = JPanel(GridBagLayout()).apply {
+            DesktopTheme.stylePanel(this)
+            border = BorderFactory.createEmptyBorder(14, 16, 8, 16)
+        }
+        val gc = GridBagConstraints().apply {
+            fill = GridBagConstraints.HORIZONTAL
+            insets = Insets(5, 6, 5, 6)
+            weightx = 1.0
+        }
+        fun addRow(row: Int, label: String, comp: Component) {
+            gc.gridy = row; gc.gridx = 0; gc.weightx = 0.35
+            body.add(DesktopTheme.label(label, bold = true), gc)
+            gc.gridx = 1; gc.weightx = 0.65
+            body.add(comp, gc)
+        }
+        addRow(0, "Output Format:", fmtCombo)
+        addRow(1, "PDF Paper Size:", paperCombo)
+        addRow(2, "Orientation:", orientCombo)
+        addRow(3, "Raster Resolution:", resCombo)
+        addRow(4, "Background Theme:", bgCombo)
+        addRow(5, "Color Plot Style:", colorCombo)
+        gc.gridy = 6; gc.gridx = 0; gc.gridwidth = 2; body.add(plotOnlyChk, gc)
+        gc.gridy = 7; body.add(titleBlockChk, gc)
+        gc.gridy = 8; body.add(gridChk, gc)
+
+        val footer = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 8)).apply {
+            DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
+            add(DesktopTheme.button("Choose File & Export", accent = true).apply {
+                addActionListener {
+                    val cfg = ExportConfig(
+                        format = (fmtCombo.selectedItem as? ExportFormat) ?: ExportFormat.PDF,
+                        paperSize = (paperCombo.selectedItem as? ExportPaperSize) ?: ExportPaperSize.A4,
+                        orientation = (orientCombo.selectedItem as? ExportOrientation) ?: ExportOrientation.LANDSCAPE,
+                        backgroundMode = (bgCombo.selectedItem as? ExportBackgroundMode) ?: ExportBackgroundMode.WHITE_PAPER,
+                        colorMode = (colorCombo.selectedItem as? ExportColorMode) ?: ExportColorMode.COLOR,
+                        resolutionPreset = (resCombo.selectedItem as? ExportResolutionPreset) ?: ExportResolutionPreset.HIGH,
+                        includeTitleBlock = titleBlockChk.isSelected,
+                        plottableLayersOnly = plotOnlyChk.isSelected,
+                        includeGrid = gridChk.isSelected
+                    )
+                    dlg.dispose()
+                    onConfirm(cfg)
+                }
+            })
+            add(DesktopTheme.button("Cancel").apply { addActionListener { dlg.dispose() } })
+        }
+
+        dlg.add(body, BorderLayout.CENTER)
+        dlg.add(footer, BorderLayout.SOUTH)
+        dlg.pack()
+        dlg.setSize(480, dlg.height.coerceAtLeast(380))
+        dlg.setLocationRelativeTo(owner)
+        dlg.isVisible = true
     }
 }

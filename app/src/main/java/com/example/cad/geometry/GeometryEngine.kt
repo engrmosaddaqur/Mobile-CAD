@@ -485,6 +485,112 @@ object GeometryEngine {
         return if (pA.distanceTo(pB) < 1e-6) listOf(pA) else listOf(pA, pB)
     }
 
+    fun isAngleOnArc(angleDeg: Double, arc: CadArc, toleranceDeg: Double = 0.05): Boolean {
+        val sweep = normalizeSweepDeg(arc.startAngleDeg, arc.endAngleDeg)
+        val rel = ((angleDeg - arc.startAngleDeg) % 360.0 + 360.0) % 360.0
+        return rel <= sweep + toleranceDeg || rel >= 360.0 - toleranceDeg
+    }
+
+    fun lineArcIntersections(a: Vec2, b: Vec2, arc: CadArc, segmentOnly: Boolean): List<Vec2> {
+        return lineCircleIntersections(a, b, arc.center, arc.radius, segmentOnly)
+            .filter { pt -> isAngleOnArc((pt - arc.center).angleDeg(), arc) }
+    }
+
+    fun circleArcIntersections(circle: CadCircle, arc: CadArc): List<Vec2> {
+        return circleCircleIntersections(circle.center, circle.radius, arc.center, arc.radius)
+            .filter { pt -> isAngleOnArc((pt - arc.center).angleDeg(), arc) }
+    }
+
+    fun arcArcIntersections(a1: CadArc, a2: CadArc): List<Vec2> {
+        return circleCircleIntersections(a1.center, a1.radius, a2.center, a2.radius)
+            .filter { pt ->
+                isAngleOnArc((pt - a1.center).angleDeg(), a1) &&
+                    isAngleOnArc((pt - a2.center).angleDeg(), a2)
+            }
+    }
+
+    fun entityIntersections(
+        e1: CadEntity,
+        e2: CadEntity,
+        blocks: Map<String, CadBlockDefinition> = emptyMap()
+    ): List<Vec2> {
+        if (e1 is CadBlockReference) {
+            val def = blocks[e1.blockName] ?: return emptyList()
+            return explodeBlockReference(e1, def).flatMap { entityIntersections(it, e2, blocks) }
+        }
+        if (e2 is CadBlockReference) {
+            val def = blocks[e2.blockName] ?: return emptyList()
+            return explodeBlockReference(e2, def).flatMap { entityIntersections(e1, it, blocks) }
+        }
+
+        return when {
+            e1 is CadLine && e2 is CadLine ->
+                listOfNotNull(segmentIntersection(e1.start, e1.end, e2.start, e2.end))
+            e1 is CadLine && e2 is CadCircle ->
+                lineCircleIntersections(e1.start, e1.end, e2.center, e2.radius, segmentOnly = true)
+            e1 is CadCircle && e2 is CadLine ->
+                lineCircleIntersections(e2.start, e2.end, e1.center, e1.radius, segmentOnly = true)
+            e1 is CadLine && e2 is CadArc ->
+                lineArcIntersections(e1.start, e1.end, e2, segmentOnly = true)
+            e1 is CadArc && e2 is CadLine ->
+                lineArcIntersections(e2.start, e2.end, e1, segmentOnly = true)
+            e1 is CadCircle && e2 is CadCircle ->
+                circleCircleIntersections(e1.center, e1.radius, e2.center, e2.radius)
+            e1 is CadCircle && e2 is CadArc ->
+                circleArcIntersections(e1, e2)
+            e1 is CadArc && e2 is CadCircle ->
+                circleArcIntersections(e2, e1)
+            e1 is CadArc && e2 is CadArc ->
+                arcArcIntersections(e1, e2)
+            e1 is CadPolyline -> {
+                val out = mutableListOf<Vec2>()
+                val count = if (e1.isClosed) e1.points.size else e1.points.size - 1
+                for (i in 0 until count) {
+                    val segLine = CadLine(layerName = e1.layerName, start = e1.points[i], end = e1.points[(i + 1) % e1.points.size])
+                    out.addAll(entityIntersections(segLine, e2, blocks))
+                }
+                out
+            }
+            e2 is CadPolyline -> entityIntersections(e2, e1, blocks)
+            e1 is CadRay && (e2 is CadCircle || e2 is CadArc || e2 is CadLine) -> {
+                val dir = e1.direction.normalized()
+                val farEnd = e1.origin + dir * 100_000.0
+                when (e2) {
+                    is CadLine -> listOfNotNull(segmentIntersection(e1.origin, farEnd, e2.start, e2.end))
+                    is CadCircle -> lineCircleIntersections(e1.origin, farEnd, e2.center, e2.radius, segmentOnly = true)
+                    is CadArc -> lineArcIntersections(e1.origin, farEnd, e2, segmentOnly = true)
+                    else -> emptyList()
+                }
+            }
+            e2 is CadRay && (e1 is CadCircle || e1 is CadArc || e1 is CadLine) ->
+                entityIntersections(e2, e1, blocks)
+            e1 is CadXLine && (e2 is CadCircle || e2 is CadArc || e2 is CadLine) -> {
+                val dir = e1.direction.normalized()
+                val pA = e1.origin - dir * 100_000.0
+                val pB = e1.origin + dir * 100_000.0
+                when (e2) {
+                    is CadLine -> listOfNotNull(segmentIntersection(pA, pB, e2.start, e2.end))
+                    is CadCircle -> lineCircleIntersections(pA, pB, e2.center, e2.radius, segmentOnly = false)
+                    is CadArc -> lineArcIntersections(pA, pB, e2, segmentOnly = false)
+                    else -> emptyList()
+                }
+            }
+            e2 is CadXLine && (e1 is CadCircle || e1 is CadArc || e1 is CadLine) ->
+                entityIntersections(e2, e1, blocks)
+            else -> {
+                val segs1 = entityToSegments(e1, blocks)
+                val segs2 = entityToSegments(e2, blocks)
+                val out = mutableListOf<Vec2>()
+                for ((a1, b1) in segs1) {
+                    for ((a2, b2) in segs2) {
+                        segmentIntersection(a1, b1, a2, b2)?.let { out.add(it) }
+                    }
+                }
+                out
+            }
+        }
+    }
+
     fun computeDimensionValue(dim: CadDimension, scaleFactor: Double = 1.0): Double {
         return when (dim.dimType) {
             DimensionType.LINEAR, DimensionType.CONTINUE, DimensionType.BASELINE -> {

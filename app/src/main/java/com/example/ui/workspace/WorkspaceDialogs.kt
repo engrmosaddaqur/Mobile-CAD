@@ -75,10 +75,16 @@ import com.example.cad.model.DimArrowStyle
 import com.example.cad.model.DimensionStyle
 import com.example.cad.model.DimensionTextPosition
 import com.example.cad.model.DimensionType
+import com.example.cad.io.ExportBackgroundMode
+import com.example.cad.io.ExportColorMode
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
+import com.example.cad.io.ExportOrientation
+import com.example.cad.io.ExportPaperSize
+import com.example.cad.io.ExportResolutionPreset
 import com.example.cad.model.OsnapType
 import com.example.cad.model.SnapSettings
 import com.example.cad.model.Vec2
-import com.example.data.ExportFormat
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCyan
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -917,41 +923,233 @@ fun PlaceTextDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ExportConfigDialog(
+    drawingName: String,
+    initialConfig: ExportConfig = ExportConfig(),
+    onConfirmExport: (ExportConfig) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var config by remember(initialConfig) { mutableStateOf(initialConfig) }
+    val scrollState = rememberScrollState()
+    val isGraphical = config.format in setOf(ExportFormat.PDF, ExportFormat.SVG, ExportFormat.PNG, ExportFormat.JPG)
+    val isRaster = config.format == ExportFormat.PNG || config.format == ExportFormat.JPG
+    val isPdf = config.format == ExportFormat.PDF
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Export '$drawingName'")
+                Text(
+                    text = config.summaryDescription(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CadCyan
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Output Format", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ExportFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = config.format == fmt,
+                            onClick = { config = config.copy(format = fmt) },
+                            label = { Text(fmt.extension.uppercase()) },
+                            modifier = Modifier.testTag("export_format_${fmt.extension}")
+                        )
+                    }
+                }
+
+                if (isPdf) {
+                    Text("Paper Size", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ExportPaperSize.entries.forEach { ps ->
+                            FilterChip(
+                                selected = config.paperSize == ps,
+                                onClick = { config = config.copy(paperSize = ps) },
+                                label = { Text(ps.label) },
+                                modifier = Modifier.testTag("export_paper_${ps.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (isPdf || isRaster) {
+                    Text("Orientation", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExportOrientation.entries.forEach { orient ->
+                            FilterChip(
+                                selected = config.orientation == orient,
+                                onClick = { config = config.copy(orientation = orient) },
+                                label = { Text(orient.label) },
+                                modifier = Modifier.testTag("export_orient_${orient.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (isRaster) {
+                    Text("Resolution", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ExportResolutionPreset.entries.forEach { res ->
+                            FilterChip(
+                                selected = config.resolutionPreset == res,
+                                onClick = { config = config.copy(resolutionPreset = res) },
+                                label = { Text(res.label) },
+                                modifier = Modifier.testTag("export_res_${res.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (isGraphical) {
+                    Text("Background Theme", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExportBackgroundMode.entries.forEach { bg ->
+                            FilterChip(
+                                selected = config.backgroundMode == bg,
+                                onClick = { config = config.copy(backgroundMode = bg) },
+                                label = { Text(bg.label) },
+                                modifier = Modifier.testTag("export_bg_${bg.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Text("Color Plot Style", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExportColorMode.entries.forEach { cm ->
+                            FilterChip(
+                                selected = config.colorMode == cm,
+                                onClick = { config = config.copy(colorMode = cm) },
+                                label = { Text(cm.label) },
+                                modifier = Modifier.testTag("export_color_${cm.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ExportSettingToggleRow(
+                                label = "Plottable Layers Only",
+                                subtitle = "Exclude non-plot construction layers",
+                                checked = config.plottableLayersOnly,
+                                testTag = "export_toggle_plottable",
+                                onCheckedChange = { config = config.copy(plottableLayersOnly = it) }
+                            )
+                            ExportSettingToggleRow(
+                                label = "Include Title Block & Border",
+                                subtitle = "Draw engineering sheet frame and metadata",
+                                checked = config.includeTitleBlock,
+                                testTag = "export_toggle_title_block",
+                                onCheckedChange = { config = config.copy(includeTitleBlock = it) }
+                            )
+                            ExportSettingToggleRow(
+                                label = "Include Drafting Grid",
+                                subtitle = "Render major coordinate grid lines behind geometry",
+                                checked = config.includeGrid,
+                                testTag = "export_toggle_grid",
+                                onCheckedChange = { config = config.copy(includeGrid = it) }
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (config.format == ExportFormat.DXF) {
+                                "Exports complete AC1024 ASCII DXF with all layers, blocks, text styles, dimension styles, and units."
+                            } else {
+                                "Requires native LibreDWG / ODA SDK linked in jniLibs for binary DWG writing."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmExport(config) },
+                modifier = Modifier.testTag("export_confirm_btn")
+            ) {
+                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Export ${config.format.extension.uppercase()}")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("export_cancel_btn")
+            ) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun ExportSettingToggleRow(
+    label: String,
+    subtitle: String,
+    checked: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag)
+        )
+    }
+}
+
 @Composable
 fun ExportFormatDialog(
     drawingName: String,
     onPickFormat: (ExportFormat) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Export '$drawingName'") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ExportFormat.entries.forEach { fmt ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPickFormat(fmt) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text(fmt.label, style = MaterialTheme.typography.titleSmall)
-                                Text(".${fmt.extension.uppercase()} • ${fmt.mimeType}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Icon(Icons.Default.Download, contentDescription = null, tint = CadCyan)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    ExportConfigDialog(
+        drawingName = drawingName,
+        onConfirmExport = { cfg -> onPickFormat(cfg.format) },
+        onDismiss = onDismiss
     )
 }
 

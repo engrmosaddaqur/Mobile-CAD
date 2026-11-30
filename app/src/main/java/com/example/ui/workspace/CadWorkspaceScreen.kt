@@ -131,7 +131,8 @@ import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.render.CadCanvasRenderer.renderScene
 import com.example.cad.render.PreviewGeometry
 import com.example.cad.render.ViewportState
-import com.example.data.ExportFormat
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCoral
 import com.example.ui.theme.CadCyan
@@ -160,7 +161,8 @@ fun CadWorkspaceScreen(
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
     var cliFieldFocused by remember { mutableStateOf(false) }
-    var pendingExportFormat by remember { mutableStateOf<ExportFormat?>(null) }
+    var pendingExportConfig by remember { mutableStateOf<ExportConfig?>(null) }
+    var lastExportConfig by remember { mutableStateOf(ExportConfig()) }
     var commandText by remember { mutableStateOf("") }
     val workspaceFocusRequester = remember { FocusRequester() }
 
@@ -169,11 +171,11 @@ fun CadWorkspaceScreen(
     }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-        val fmt = pendingExportFormat
-        if (uri != null && fmt != null) {
-            viewModel.exportToUri(uri, fmt)
+        val cfg = pendingExportConfig
+        if (uri != null && cfg != null) {
+            viewModel.exportToUri(uri, cfg)
         }
-        pendingExportFormat = null
+        pendingExportConfig = null
     }
 
     LaunchedEffect(Unit) {
@@ -746,13 +748,13 @@ fun CadWorkspaceScreen(
                     state = state,
                     onExportPdf = {
                         viewModel.setPlotPreview(false)
-                        pendingExportFormat = ExportFormat.PDF
-                        exportLauncher.launch("${state.document.name}.pdf")
+                        lastExportConfig = lastExportConfig.copy(format = ExportFormat.PDF)
+                        showExportDialog = true
                     },
                     onExportPng = {
                         viewModel.setPlotPreview(false)
-                        pendingExportFormat = ExportFormat.PNG
-                        exportLauncher.launch("${state.document.name}.png")
+                        lastExportConfig = lastExportConfig.copy(format = ExportFormat.PNG)
+                        showExportDialog = true
                     },
                     onClose = { viewModel.setPlotPreview(false) }
                 )
@@ -802,6 +804,7 @@ fun CadWorkspaceScreen(
             onShowAllLayers = viewModel::showAllLayers,
             onThawAllLayers = viewModel::thawAllLayers,
             onUnlockAllLayers = viewModel::unlockAllLayers,
+            onPurgeUnusedLayers = viewModel::purgeUnusedLayers,
             onDismiss = { showFullLayerManager = false }
         )
     }
@@ -818,12 +821,14 @@ fun CadWorkspaceScreen(
     }
 
     if (showExportDialog) {
-        ExportFormatDialog(
+        ExportConfigDialog(
             drawingName = state.document.name,
-            onPickFormat = { fmt ->
+            initialConfig = lastExportConfig,
+            onConfirmExport = { cfg ->
                 showExportDialog = false
-                pendingExportFormat = fmt
-                exportLauncher.launch("${state.document.name}.${fmt.extension}")
+                lastExportConfig = cfg
+                pendingExportConfig = cfg
+                exportLauncher.launch("${state.document.name}.${cfg.format.extension}")
             },
             onDismiss = { showExportDialog = false }
         )

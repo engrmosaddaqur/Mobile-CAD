@@ -1,11 +1,17 @@
 package com.example.desktop
 
 import com.example.cad.engine.CommandProcessor
+import com.example.cad.engine.LayerManagerService
 import com.example.cad.engine.ParsedCliInput
 import com.example.cad.engine.UndoRedoManager
 import com.example.cad.geometry.CadFormatter
 import com.example.cad.io.DxfParser
 import com.example.cad.io.DxfWriter
+import com.example.cad.io.ExportBackgroundMode
+import com.example.cad.io.ExportColorMode
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
+import com.example.cad.io.ExportPaperSize
 import com.example.cad.io.SampleDrawings
 import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadDocument
@@ -164,5 +170,36 @@ class DesktopEngineTest {
         assertEquals(ParsedCliInput.OpenDialog("CUSTOMIZE"), CommandProcessor.parse("CUI", null))
         val steps = CommandProcessor.expandMacroSteps("BOX50", WorkspaceCustomizationConfig())
         assertEquals(listOf("REC", "0,0", "50,50", "ZE"), steps)
+
+        // Verify shared LayerManagerService + UndoRedoManager workflow on desktop
+        val layerRes = LayerManagerService.createLayer(doc, "ELEC")
+        assertTrue(layerRes.changed)
+        assertTrue(undoMgr.recordIfChanged(doc, layerRes.document, layerRes.actionLabel))
+        val lockedElec = LayerManagerService.toggleLock(layerRes.document, "ELEC")
+        assertTrue("ELEC" in LayerManagerService.lockedLayerNames(lockedElec.document))
+        val hiddenElec = LayerManagerService.toggleVisibility(lockedElec.document, "ELEC")
+        assertTrue("ELEC" !in LayerManagerService.visibleLayerNames(hiddenElec.document))
+
+        // Verify configurable PDF / PNG export on Desktop
+        val tmpPdf = File.createTempFile("mcad_cfg_", ".pdf")
+        val tmpPng = File.createTempFile("mcad_cfg_", ".png")
+        try {
+            DesktopRenderer.exportDocument(
+                doc,
+                tmpPdf,
+                ExportConfig(
+                    format = ExportFormat.PDF,
+                    paperSize = ExportPaperSize.LETTER,
+                    backgroundMode = ExportBackgroundMode.WHITE_PAPER,
+                    colorMode = ExportColorMode.MONOCHROME
+                )
+            )
+            assertTrue(tmpPdf.readText().startsWith("%PDF-1.4"))
+            DesktopRenderer.exportDocument(doc, tmpPng, ExportConfig(format = ExportFormat.PNG))
+            assertTrue(tmpPng.length() > 100L)
+        } finally {
+            tmpPdf.delete()
+            tmpPng.delete()
+        }
     }
 }

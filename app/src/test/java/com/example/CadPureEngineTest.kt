@@ -4,17 +4,30 @@ import com.example.cad.engine.ActiveTool
 import com.example.cad.engine.CadToolExecutor
 import com.example.cad.engine.CommandProcessor
 import com.example.cad.engine.DrawTool
+import com.example.cad.engine.LayerManagerService
 import com.example.cad.engine.ParsedCliInput
 import com.example.cad.engine.ToolNumericConfig
 import com.example.cad.engine.ToolSession
 import com.example.cad.engine.UndoRedoManager
 import com.example.cad.geometry.CadFormatter
+import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.SnapEngine
+import com.example.cad.io.CadVectorExporter
 import com.example.cad.io.DxfParser
 import com.example.cad.io.DxfWriter
+import com.example.cad.io.ExportBackgroundMode
+import com.example.cad.io.ExportColorMode
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
+import com.example.cad.io.ExportOrientation
+import com.example.cad.io.ExportPaperSize
+import com.example.cad.model.AciColors
 import com.example.cad.model.CadAngleFormat
+import com.example.cad.model.CadBlockDefinition
 import com.example.cad.model.CadDocument
+import com.example.cad.model.CadEntity.CadArc
+import com.example.cad.model.CadEntity.CadCircle
 import com.example.cad.model.CadEntity.CadLine
 import com.example.cad.model.CadEntity.CadText
 import com.example.cad.model.CadLayer
@@ -27,6 +40,8 @@ import com.example.cad.model.CustomCommandAlias
 import com.example.cad.model.CustomToolPreference
 import com.example.cad.model.DimensionType
 import com.example.cad.model.HardwareAccelConfig
+import com.example.cad.model.LayerFilterMode
+import com.example.cad.model.LayerSortOrder
 import com.example.cad.model.OsnapType
 import com.example.cad.model.ShortcutBinding
 import com.example.cad.model.SnapSettings
@@ -241,5 +256,226 @@ class CadPureEngineTest {
         assertFalse(binding.matches("R", ctrlDown = true, shiftDown = true, altDown = false))
         assertEquals("Shift+R", binding.displayCombo())
         assertEquals("Unbound", binding.copy(keyCodeName = "").displayCombo())
+    }
+
+    @Test
+    fun `layer manager service handles create visibility lock rename delete purge and state snapshots`() {
+        val baseDoc = CadDocument(
+            name = "ComplexFloorPlan",
+            entities = listOf(
+                CadLine(layerName = "WALLS", start = Vec2.ZERO, end = Vec2(100.0, 0.0), isSelected = true),
+                CadLine(layerName = "0", start = Vec2.ZERO, end = Vec2(0.0, 50.0))
+            ),
+            blocks = mapOf(
+                "DOOR" to CadBlockDefinition(
+                    name = "DOOR",
+                    entities = listOf(CadLine(layerName = "DOORS", start = Vec2.ZERO, end = Vec2(9.0, 0.0)))
+                )
+            )
+        )
+
+        // Create new layer & verify duplicate/invalid guard
+        val created = LayerManagerService.createLayer(baseDoc, "WALLS", AciColors.toArgb(1), aciColor = 1)
+        assertTrue(created.changed)
+        assertEquals("WALLS", created.document.currentLayerName)
+        assertFalse(LayerManagerService.createLayer(created.document, "walls").changed)
+        assertFalse(LayerManagerService.createLayer(created.document, "   ").changed)
+
+        val doorsRes = LayerManagerService.createLayer(created.document, "DOORS", AciColors.toArgb(3), aciColor = 3, setAsCurrent = false)
+        assertTrue(doorsRes.changed)
+        val unusedRes = LayerManagerService.createLayer(doorsRes.document, "TEMP_REF", setAsCurrent = false)
+        assertTrue(unusedRes.changed)
+
+        // Lock layer: clears selection on entities inside newly locked layer
+        val lockedRes = LayerManagerService.toggleLock(unusedRes.document, "WALLS")
+        assertTrue(lockedRes.changed)
+        assertTrue("WALLS" in LayerManagerService.lockedLayerNames(lockedRes.document))
+        assertFalse(lockedRes.document.entities.first { it.layerName == "WALLS" }.isSelected)
+
+        // Toggle visibility OFF -> removes from visibleLayerNames
+        val hiddenRes = LayerManagerService.toggleVisibility(lockedRes.document, "WALLS")
+        assertTrue(hiddenRes.changed)
+        assertFalse("WALLS" in LayerManagerService.visibleLayerNames(hiddenRes.document))
+
+        // Capture snapshot before isolating & modifying
+        val snap = LayerManagerService.captureLayerState(hiddenRes.document, "StructuralOnly")
+
+        // Rename DOORS -> OPENINGS updates block entities too
+        val renamedRes = LayerManagerService.renameLayer(hiddenRes.document, "DOORS", "OPENINGS")
+        assertTrue(renamedRes.changed)
+        assertEquals("OPENINGS", renamedRes.document.blocks["DOOR"]!!.entities.first().layerName)
+
+        // Filter & query counts across model + blocks
+        val inUse = LayerManagerService.queryLayers(renamedRes.document, filterMode = LayerFilterMode.IN_USE, sortOrder = LayerSortOrder.ENTITY_COUNT_DESC)
+        assertTrue(inUse.any { it.layer.name == "OPENINGS" && it.entityCount == 1 })
+        val unused = LayerManagerService.queryLayers(renamedRes.document, filterMode = LayerFilterMode.UNUSED)
+        assertTrue(unused.any { it.layer.name == "TEMP_REF" })
+
+        // Purge unused removes TEMP_REF & unused defaults (except "0" & active)
+        val purgedRes = LayerManagerService.purgeUnusedLayers(renamedRes.document)
+        assertTrue(purgedRes.changed)
+        assertTrue(purgedRes.document.layers.none { it.name == "TEMP_REF" })
+        assertTrue(purgedRes.document.layers.any { it.name == "0" })
+
+        // Protect layer "0" from deletion and reassign deleted layer entities to "0"
+        assertFalse(LayerManagerService.deleteLayer(purgedRes.document, "0").changed)
+        val deletedWalls = LayerManagerService.deleteLayer(purgedRes.document, "WALLS")
+        assertTrue(deletedWalls.changed)
+        assertEquals("0", deletedWalls.document.entities.first().layerName)
+        assertEquals("0", deletedWalls.document.currentLayerName)
+
+        // Restore saved Layer State snapshot
+        val restored = LayerManagerService.restoreLayerState(deletedWalls.document, snap)
+        assertTrue(restored.changed)
+        assertTrue(restored.document.layers.any { it.name == "WALLS" })
+    }
+
+    @Test
+    fun `undo redo manager handles transactions no-op deduplication and layer state history`() {
+        val undoMgr = UndoRedoManager(defaultMaxDepth = 10)
+        val d0 = CadDocument(name = "HistoryTest")
+
+        // No-op diff must not pollute undo stack
+        assertFalse(undoMgr.recordIfChanged(d0, d0.copy(), "NoOp"))
+        assertFalse(undoMgr.canUndo)
+
+        // Transaction collapses multi-step layer + geometry changes into 1 atomic undo entry
+        undoMgr.beginTransaction(d0, "Add Layer & Line")
+        val afterLayer = LayerManagerService.createLayer(d0, "PIPING").document
+        undoMgr.record(afterLayer, "Ignored inner record")
+        val afterLine = afterLayer.copy(entities = listOf(CadLine(layerName = "PIPING", start = Vec2.ZERO, end = Vec2(40.0, 0.0))))
+        assertTrue(undoMgr.commitTransaction(afterLine))
+        assertEquals(1, undoMgr.undoCount)
+        assertEquals("Add Layer & Line", undoMgr.nextUndoLabel)
+
+        // Undo restores original state prior to layer & line creation
+        val undone = undoMgr.undo(afterLine)
+        assertNotNull(undone)
+        assertTrue(undone!!.document.entities.isEmpty())
+        assertTrue(undone.document.layers.none { it.name == "PIPING" })
+
+        // Redo reapplies both the layer and the entity
+        val redone = undoMgr.redo(undone.document)
+        assertNotNull(redone)
+        assertEquals(1, redone!!.document.entities.size)
+        assertTrue(redone.document.layers.any { it.name == "PIPING" })
+
+        // Rollback discards uncommitted edits cleanly
+        undoMgr.beginTransaction(redone.document, "Rolled Back")
+        val baseline = undoMgr.rollbackTransaction()
+        assertEquals(redone.document, baseline)
+        assertFalse(undoMgr.isInTransaction)
+    }
+
+    @Test
+    fun `precision snapping engine detects endpoints midpoints and exact line-circle-arc intersections`() {
+        val hLine = CadLine(layerName = "WALLS", start = Vec2(-20.0, 0.0), end = Vec2(20.0, 0.0))
+        val circle = CadCircle(layerName = "0", center = Vec2(0.0, 0.0), radius = 10.0)
+        val arc = CadArc(layerName = "0", center = Vec2(0.0, 0.0), radius = 10.0, startAngleDeg = 0.0, endAngleDeg = 90.0)
+        val diag = CadLine(layerName = "0", start = Vec2(-15.0, -15.0), end = Vec2(15.0, 15.0))
+
+        // Analytic line-circle intersection at (10, 0)
+        val lineCirclePts = GeometryEngine.entityIntersections(hLine, circle)
+        assertEquals(2, lineCirclePts.size)
+        assertTrue(lineCirclePts.any { it.distanceTo(Vec2(10.0, 0.0)) < 1e-6 })
+
+        // Analytic line-arc intersection at (cos45*10, sin45*10)
+        val diagArcPts = GeometryEngine.entityIntersections(diag, arc)
+        assertEquals(1, diagArcPts.size)
+        val expectedArcInt = Vec2.fromPolar(Vec2.ZERO, 10.0, 45.0)
+        assertEquals(expectedArcInt.x, diagArcPts.first().x, 1e-6)
+        assertEquals(expectedArcInt.y, diagArcPts.first().y, 1e-6)
+
+        // SnapEngine snaps to exact intersection (10, 0) even with lowercase visible layer name
+        val intSnap = SnapEngine.resolveSnap(
+            rawWorldPoint = Vec2(10.4, 0.3),
+            anchorPoint = null,
+            entities = listOf(hLine, circle),
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0", "walls"),
+            snapSettings = SnapSettings(osnapEnabled = true, enabledOsnaps = setOf(OsnapType.INTERSECTION, OsnapType.ENDPOINT, OsnapType.MIDPOINT)),
+            snapToleranceWorld = 2.0
+        )
+        assertEquals(OsnapType.INTERSECTION, intSnap.osnapType)
+        assertEquals(10.0, intSnap.point.x, 1e-6)
+        assertEquals(0.0, intSnap.point.y, 1e-6)
+
+        // Endpoint detection beats Midpoint when right on start endpoint
+        val endSnap = SnapEngine.resolveSnap(
+            rawWorldPoint = Vec2(-19.8, 0.1),
+            anchorPoint = null,
+            entities = listOf(hLine),
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("WALLS"),
+            snapSettings = SnapSettings(osnapEnabled = true),
+            snapToleranceWorld = 2.0
+        )
+        assertEquals(OsnapType.ENDPOINT, endSnap.osnapType)
+        assertEquals(-20.0, endSnap.point.x, 1e-6)
+
+        // Candidate inspector lists endpoint, midpoint, and intersection together
+        val candidates = SnapEngine.detectOsnapCandidates(
+            rawWorldPoint = Vec2(0.0, 0.0),
+            anchorPoint = null,
+            entities = listOf(hLine, diag),
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0", "WALLS"),
+            enabledOsnaps = setOf(OsnapType.ENDPOINT, OsnapType.MIDPOINT, OsnapType.INTERSECTION),
+            snapToleranceWorld = 25.0
+        )
+        assertTrue(candidates.any { it.osnapType == OsnapType.ENDPOINT })
+        assertTrue(candidates.any { it.osnapType == OsnapType.MIDPOINT })
+        assertTrue(candidates.any { it.osnapType == OsnapType.INTERSECTION && it.point.distanceTo(Vec2.ZERO) < 1e-6 })
+    }
+
+    @Test
+    fun `vector exporter honors paper size orientation background monochrome and plottable layer settings`() {
+        val doc = CadDocument(
+            name = "ExportConfigSpec",
+            layers = listOf(
+                CadLayer("0", colorArgb = 0xFFFFFFFF.toInt(), isPlottable = true),
+                CadLayer("CONST", colorArgb = 0xFF64B5F6.toInt(), isPlottable = false)
+            ),
+            entities = listOf(
+                CadLine(layerName = "0", start = Vec2.ZERO, end = Vec2(100.0, 50.0)),
+                CadText(layerName = "CONST", position = Vec2(10.0, 10.0), text = "HIDDEN_CONSTR", height = 4.0)
+            )
+        )
+
+        // A3 Portrait White Monochrome PDF excluding non-plottable layers
+        val pdfOut = ByteArrayOutputStream()
+        val pdfConfig = ExportConfig(
+            format = ExportFormat.PDF,
+            paperSize = ExportPaperSize.A3,
+            orientation = ExportOrientation.PORTRAIT,
+            backgroundMode = ExportBackgroundMode.WHITE_PAPER,
+            colorMode = ExportColorMode.MONOCHROME,
+            plottableLayersOnly = true,
+            includeTitleBlock = true,
+            includeGrid = true
+        )
+        CadVectorExporter.exportToPdf(doc, pdfOut, pdfConfig)
+        val pdfStr = pdfOut.toString(Charsets.US_ASCII.name())
+        assertTrue(pdfStr.startsWith("%PDF-1.4"))
+        assertTrue(pdfStr.contains("/MediaBox [0 0 842.000 1191.000]"))
+        assertTrue(pdfStr.contains("A3 Portrait"))
+        assertFalse(pdfStr.contains("HIDDEN_CONSTR"))
+
+        // Dark SVG including non-plottable layers when plottableLayersOnly=false
+        val svgOut = ByteArrayOutputStream()
+        val svgConfig = ExportConfig(
+            format = ExportFormat.SVG,
+            backgroundMode = ExportBackgroundMode.DARK_BLUEPRINT,
+            colorMode = ExportColorMode.COLOR,
+            plottableLayersOnly = false,
+            includeTitleBlock = true,
+            includeGrid = true
+        )
+        CadVectorExporter.exportToSvg(doc, svgOut, svgConfig)
+        val svgStr = svgOut.toString(Charsets.UTF_8.name())
+        assertTrue(svgStr.contains("fill=\"#080C12\""))
+        assertTrue(svgStr.contains("id=\"drafting_grid\""))
+        assertTrue(svgStr.contains("HIDDEN_CONSTR"))
+        assertTrue(svgStr.contains("id=\"title_block\""))
     }
 }

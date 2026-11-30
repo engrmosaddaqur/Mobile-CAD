@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.cad.engine.LayerManagerService
 import com.example.cad.geometry.CadFormatter
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.model.AciColors
@@ -71,6 +72,8 @@ import com.example.cad.model.CadEntity.*
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLineType
 import com.example.cad.model.CadTextAlignment
+import com.example.cad.model.LayerFilterMode
+import com.example.cad.model.LayerSortOrder
 import com.example.cad.model.Vec2
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCyan
@@ -263,19 +266,23 @@ fun LayerPropertiesManagerDialog(
     onShowAllLayers: () -> Unit,
     onThawAllLayers: () -> Unit,
     onUnlockAllLayers: () -> Unit,
+    onPurgeUnusedLayers: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
+    var filterMode by remember { mutableStateOf(LayerFilterMode.ALL) }
+    var sortOrder by remember { mutableStateOf(LayerSortOrder.NAME_ASC) }
     var showCreate by remember { mutableStateOf(false) }
     var colorEditTarget by remember { mutableStateOf<CadLayer?>(null) }
     var renameTarget by remember { mutableStateOf<CadLayer?>(null) }
 
-    val entityCounts = remember(doc.entities) {
-        doc.entities.groupingBy { it.layerName }.eachCount()
-    }
-    val filteredLayers = remember(doc.layers, search) {
-        val q = search.trim()
-        if (q.isEmpty()) doc.layers else doc.layers.filter { it.name.contains(q, ignoreCase = true) }
+    val filteredSummaries = remember(doc.layers, doc.entities, doc.blocks, doc.currentLayerName, search, filterMode, sortOrder) {
+        LayerManagerService.queryLayers(
+            doc = doc,
+            searchQuery = search,
+            filterMode = filterMode,
+            sortOrder = sortOrder
+        )
     }
 
     AlertDialog(
@@ -295,6 +302,15 @@ fun LayerPropertiesManagerDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(LayerFilterMode.entries) { mode ->
+                        FilterChip(
+                            selected = filterMode == mode,
+                            onClick = { filterMode = mode },
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -313,6 +329,24 @@ fun LayerPropertiesManagerDialog(
                     OutlinedButton(onClick = onUnlockAllLayers, modifier = Modifier.height(32.dp)) {
                         Text("Unlock All", style = MaterialTheme.typography.labelSmall)
                     }
+                    OutlinedButton(
+                        onClick = onPurgeUnusedLayers,
+                        modifier = Modifier.height(32.dp).testTag("purge_unused_layers_btn")
+                    ) {
+                        Text("Purge Unused", style = MaterialTheme.typography.labelSmall)
+                    }
+                    FilterChip(
+                        selected = sortOrder == LayerSortOrder.ENTITY_COUNT_DESC,
+                        onClick = {
+                            sortOrder = if (sortOrder == LayerSortOrder.NAME_ASC) LayerSortOrder.ENTITY_COUNT_DESC else LayerSortOrder.NAME_ASC
+                        },
+                        label = {
+                            Text(
+                                if (sortOrder == LayerSortOrder.ENTITY_COUNT_DESC) "Sort: Count" else "Sort: A-Z",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    )
                 }
                 LazyColumn(
                     modifier = Modifier
@@ -320,9 +354,10 @@ fun LayerPropertiesManagerDialog(
                         .heightIn(max = 310.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filteredLayers, key = { it.name }) { layer ->
-                        val isCurrent = layer.name == doc.currentLayerName
-                        val count = entityCounts[layer.name] ?: 0
+                    items(filteredSummaries, key = { it.layer.name }) { summary ->
+                        val layer = summary.layer
+                        val isCurrent = summary.isCurrent
+                        val count = summary.entityCount
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)

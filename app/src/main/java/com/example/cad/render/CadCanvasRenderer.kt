@@ -323,6 +323,12 @@ object CadCanvasRenderer {
 
             snapResult?.osnapType?.let { osnap ->
                 drawOsnapMarker(sp, osnap)
+                drawCanvasLabelBadge(
+                    text = osnap.shortCode,
+                    screenPos = Offset(sp.x + 14f, sp.y + 24f),
+                    bgColor = 0xDD101824.toInt(),
+                    textColor = 0xFFFFB300.toInt()
+                )
             }
         }
 

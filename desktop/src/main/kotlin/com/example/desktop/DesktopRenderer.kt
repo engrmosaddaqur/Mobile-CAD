@@ -6,6 +6,11 @@ import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.IntArrayList
 import com.example.cad.geometry.SnapResult
+import com.example.cad.io.CadVectorExporter
+import com.example.cad.io.DxfWriter
+import com.example.cad.io.ExportBackgroundMode
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
 import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
@@ -621,65 +626,129 @@ object DesktopRenderer {
                 g2.draw(p)
             }
             OsnapType.CENTER -> g2.draw(Ellipse2D.Double(cx - s, cy - s, s * 2, s * 2))
+            OsnapType.QUADRANT -> {
+                val p = Path2D.Double()
+                p.moveTo(cx, cy - s - 2)
+                p.lineTo(cx + s + 2, cy)
+                p.lineTo(cx, cy + s + 2)
+                p.lineTo(cx - s - 2, cy)
+                p.closePath()
+                g2.draw(p)
+            }
             OsnapType.INTERSECTION -> {
                 g2.draw(Line2D.Double(cx - s, cy - s, cx + s, cy + s))
                 g2.draw(Line2D.Double(cx - s, cy + s, cx + s, cy - s))
             }
-            else -> {
-                g2.draw(Line2D.Double(cx - s, cy, cx + s, cy))
-                g2.draw(Line2D.Double(cx, cy - s, cx, cy + s))
+            OsnapType.PERPENDICULAR -> {
+                g2.draw(Line2D.Double(cx - s, cy + s, cx + s, cy + s))
+                g2.draw(Line2D.Double(cx - s, cy - s, cx - s, cy + s))
+                g2.draw(Rectangle2D.Double(cx - s, cy, s, s))
             }
+            OsnapType.TANGENT -> {
+                g2.draw(Ellipse2D.Double(cx - s * 0.8, cy - s * 0.8, s * 1.6, s * 1.6))
+                g2.draw(Line2D.Double(cx - s, cy - s * 0.85, cx + s, cy - s * 0.85))
+            }
+            OsnapType.NEAREST, OsnapType.EXTENSION -> {
+                g2.draw(Line2D.Double(cx - s, cy - s, cx + s, cy - s))
+                g2.draw(Line2D.Double(cx - s, cy + s, cx + s, cy + s))
+                g2.draw(Line2D.Double(cx - s, cy - s, cx + s, cy + s))
+                g2.draw(Line2D.Double(cx + s, cy - s, cx - s, cy + s))
+            }
+        }
+        g2.font = Font(Font.MONOSPACED, Font.BOLD, 11)
+        val fm = g2.fontMetrics
+        val tag = type.shortCode
+        val tw = fm.stringWidth(tag)
+        val bx = (cx + 12).toInt()
+        val by = (cy + 10).toInt()
+        g2.color = Color(16, 24, 36, 220)
+        g2.fillRoundRect(bx, by, tw + 10, fm.height + 2, 6, 6)
+        g2.color = Color(255, 179, 0)
+        g2.drawString(tag, bx + 5, by + fm.ascent + 1)
+    }
+
+    fun exportDocument(doc: CadDocument, outFile: File, config: ExportConfig) {
+        when (config.format) {
+            ExportFormat.DXF -> outFile.outputStream().use { DxfWriter.write(doc, it) }
+            ExportFormat.DWG -> error("Binary DWG writing requires native LibreDWG / ODA SDK. Use DXF, PDF, SVG, or PNG.")
+            ExportFormat.PDF -> outFile.outputStream().use { CadVectorExporter.exportToPdf(doc, it, config) }
+            ExportFormat.SVG -> outFile.outputStream().use { CadVectorExporter.exportToSvg(doc, it, config) }
+            ExportFormat.PNG -> exportPng(doc, outFile, config)
+            ExportFormat.JPG -> exportRaster(doc, outFile, "jpg", config)
         }
     }
 
     fun exportPng(doc: CadDocument, outFile: File, widthPx: Int = 2400, heightPx: Int = 1600, whiteBg: Boolean = true) {
+        val cfg = ExportConfig(
+            format = ExportFormat.PNG,
+            backgroundMode = if (whiteBg) ExportBackgroundMode.WHITE_PAPER else ExportBackgroundMode.DARK_BLUEPRINT
+        )
+        exportRaster(doc, outFile, "png", cfg, widthPx, heightPx)
+    }
+
+    fun exportPng(doc: CadDocument, outFile: File, config: ExportConfig) {
+        exportRaster(doc, outFile, "png", config, config.effectiveRasterWidthPx(), config.effectiveRasterHeightPx())
+    }
+
+    private fun exportRaster(
+        doc: CadDocument,
+        outFile: File,
+        imageFormat: String,
+        config: ExportConfig,
+        widthPx: Int = config.effectiveRasterWidthPx(),
+        heightPx: Int = config.effectiveRasterHeightPx()
+    ) {
+        val plotDoc = if (config.isMonochrome) {
+            val ink = if (config.isWhiteBackground) 0xFF101923.toInt() else 0xFFECF2F8.toInt()
+            doc.copy(entities = doc.entities.map { it.copyCommon(colorArgb = ink) })
+        } else doc
         val img = BufferedImage(widthPx, heightPx, BufferedImage.TYPE_INT_RGB)
         val g2 = img.createGraphics()
         try {
-            val bounds = GeometryEngine.boundsOfAll(doc.entities, doc.blocks)
+            val plotEntities = CadVectorExporter.resolvePlotEntities(plotDoc, config)
+            val bounds = if (plotEntities.isNotEmpty()) {
+                GeometryEngine.boundsOfAll(plotEntities, plotDoc.blocks)
+            } else {
+                GeometryEngine.boundsOfAll(plotDoc.entities, plotDoc.blocks)
+            }
             val vp = DesktopViewport(viewWidthPx = widthPx.toDouble(), viewHeightPx = heightPx.toDouble()).zoomToBounds(bounds, 0.88)
-            val theme = if (whiteBg) CanvasBackgroundTheme.PAPER_WHITE else CanvasBackgroundTheme.BLUEPRINT_NAVY
-            renderScene(g2, doc, vp, SnapSettings(gridVisible = false), theme, null, null, PreviewGeometry(), null, plotPreviewOnly = true)
+            val theme = if (config.isWhiteBackground) CanvasBackgroundTheme.PAPER_WHITE else CanvasBackgroundTheme.CAD_BLACK
+            val effectiveDoc = if (config.plottableLayersOnly) plotDoc else plotDoc.copy(layers = plotDoc.layers.map { it.copy(isPlottable = true) })
+            renderScene(
+                g2 = g2,
+                doc = effectiveDoc,
+                viewport = vp,
+                snapSettings = SnapSettings(gridVisible = config.includeGrid),
+                bgTheme = theme,
+                cursorWorld = null,
+                snapResult = null,
+                preview = PreviewGeometry(),
+                spatialIndex = null,
+                plotPreviewOnly = !config.includeGrid
+            )
+            if (config.includeTitleBlock) {
+                g2.color = if (config.isWhiteBackground) Color(30, 41, 59) else Color(0, 229, 255)
+                g2.stroke = BasicStroke(2f)
+                g2.drawRect(24, 24, widthPx - 48, heightPx - 48)
+                g2.drawRect(widthPx - 360, heightPx - 80, 336, 56)
+                g2.font = Font(Font.MONOSPACED, Font.BOLD, 14)
+                g2.drawString("${doc.name} | ${doc.activeLayout.name}", widthPx - 346, heightPx - 54)
+                g2.font = Font(Font.MONOSPACED, Font.PLAIN, 12)
+                g2.drawString("MOBILE CAD | ${doc.units.shortLabel} | ${plotEntities.size} entities", widthPx - 346, heightPx - 34)
+            }
         } finally {
             g2.dispose()
         }
-        ImageIO.write(img, "png", outFile)
+        ImageIO.write(img, imageFormat, outFile)
     }
 
     fun exportSvg(doc: CadDocument, outFile: File, widthPx: Int = 1600, heightPx: Int = 1200) {
-        val bounds = GeometryEngine.boundsOfAll(doc.entities, doc.blocks)
-        val scale = min((widthPx * 0.88) / max(1.0, bounds.width), (heightPx * 0.88) / max(1.0, bounds.height))
-        val cx = bounds.center.x
-        val cy = bounds.center.y
-        fun sx(x: Double) = String.format(Locale.US, "%.2f", widthPx * 0.5 + (x - cx) * scale)
-        fun sy(y: Double) = String.format(Locale.US, "%.2f", heightPx * 0.5 - (y - cy) * scale)
-
-        val sb = StringBuilder()
-        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-        sb.append("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$widthPx\" height=\"$heightPx\" viewBox=\"0 0 $widthPx $heightPx\" style=\"background:#ffffff\">\n")
-        val layerMap = doc.layers.associateBy { it.name.uppercase() }
-        for (entity in doc.entities) {
-            val layer = layerMap[entity.layerName.uppercase()]
-            if (layer != null && (!layer.isOn || layer.isFrozen || !layer.isPlottable)) continue
-            val argb = entity.colorArgb ?: layer?.colorArgb ?: 0xFF101923.toInt()
-            val rgbHex = if ((argb and 0xFFFFFF) == 0xFFFFFF) "#101923" else String.format("#%06X", argb and 0xFFFFFF)
-            val sw = String.format(Locale.US, "%.2f", max(1.0f, (entity.lineWeightMm ?: layer?.lineWeightMm ?: 0.25f) * 3.5f))
-            when (entity) {
-                is CadLine -> sb.append("<line x1=\"${sx(entity.start.x)}\" y1=\"${sy(entity.start.y)}\" x2=\"${sx(entity.end.x)}\" y2=\"${sy(entity.end.y)}\" stroke=\"$rgbHex\" stroke-width=\"$sw\"/>\n")
-                is CadCircle -> sb.append("<circle cx=\"${sx(entity.center.x)}\" cy=\"${sy(entity.center.y)}\" r=\"${String.format(Locale.US, "%.2f", entity.radius * scale)}\" fill=\"none\" stroke=\"$rgbHex\" stroke-width=\"$sw\"/>\n")
-                is CadPolyline -> if (entity.points.size >= 2) {
-                    val tag = if (entity.isClosed) "polygon" else "polyline"
-                    val pts = entity.points.joinToString(" ") { "${sx(it.x)},${sy(it.y)}" }
-                    sb.append("<$tag points=\"$pts\" fill=\"none\" stroke=\"$rgbHex\" stroke-width=\"$sw\"/>\n")
-                }
-                is CadText -> {
-                    val escaped = entity.text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                    sb.append("<text x=\"${sx(entity.position.x)}\" y=\"${sy(entity.position.y)}\" fill=\"$rgbHex\" font-size=\"${(entity.height * scale).coerceIn(8.0, 96.0)}\">$escaped</text>\n")
-                }
-                else -> Unit
-            }
+        outFile.outputStream().use { os ->
+            CadVectorExporter.exportToSvg(
+                doc,
+                os,
+                ExportConfig(format = ExportFormat.SVG, backgroundMode = ExportBackgroundMode.WHITE_PAPER)
+            )
         }
-        sb.append("</svg>\n")
-        outFile.writeText(sb.toString())
     }
 }

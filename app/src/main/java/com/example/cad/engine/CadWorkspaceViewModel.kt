@@ -10,6 +10,8 @@ import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.SnapEngine
 import com.example.cad.geometry.SnapResult
+import com.example.cad.io.ExportConfig
+import com.example.cad.io.ExportFormat
 import com.example.cad.io.SampleDrawings
 import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadDocument
@@ -38,7 +40,6 @@ import com.example.cad.render.ViewportState
 import com.example.data.CadDatabase
 import com.example.data.CadFileRepository
 import com.example.data.CadImportOutcome
-import com.example.data.ExportFormat
 import com.example.data.UserPreferences
 import com.example.data.UserPreferencesRepository
 import kotlinx.coroutines.CancellationException
@@ -1172,71 +1173,85 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    // Layer Manager operations
+    // Layer Manager operations (delegated to shared LayerManagerService)
+    private fun applyLayerResult(beforeDoc: com.example.cad.model.CadDocument, result: com.example.cad.model.LayerOperationResult) {
+        if (!result.changed) {
+            _uiState.update { it.copy(commandPrompt = result.message) }
+            return
+        }
+        if (undoRedoManager.recordIfChanged(beforeDoc, result.document, result.actionLabel)) {
+            commitDocChange(result.document, result.message)
+        } else {
+            _uiState.update { it.copy(document = result.document, commandPrompt = result.message) }
+        }
+    }
+
     fun createLayer(name: String, colorArgb: Int, aci: Int) {
-        val clean = name.trim()
-        if (clean.isEmpty()) return
         val doc = _uiState.value.document
-        if (doc.layers.any { it.name.equals(clean, ignoreCase = true) }) return
-        pushUndoSnapshot(doc, "Create Layer '$clean'")
-        val newLayer = CadLayer(name = clean, colorArgb = colorArgb, aciColor = aci)
-        commitDocChange(doc.copy(layers = doc.layers + newLayer, currentLayerName = clean, isDirty = true), "Created layer '$clean'")
+        val res = LayerManagerService.createLayer(doc, name = name, colorArgb = colorArgb, aciColor = aci)
+        applyLayerResult(doc, res)
     }
 
     fun setCurrentLayer(name: String) {
-        _uiState.update { it.copy(document = it.document.copy(currentLayerName = name), commandPrompt = "Active layer: $name") }
+        val doc = _uiState.value.document
+        val res = LayerManagerService.setCurrentLayer(doc, name)
+        _uiState.update { it.copy(document = res.document, commandPrompt = res.message) }
+    }
+
+    fun toggleLayerVisibility(name: String) {
+        val doc = _uiState.value.document
+        applyLayerResult(doc, LayerManagerService.toggleVisibility(doc, name))
+    }
+
+    fun toggleLayerFreeze(name: String) {
+        val doc = _uiState.value.document
+        applyLayerResult(doc, LayerManagerService.toggleFreeze(doc, name))
+    }
+
+    fun toggleLayerLock(name: String) {
+        val doc = _uiState.value.document
+        applyLayerResult(doc, LayerManagerService.toggleLock(doc, name))
     }
 
     fun updateLayer(oldName: String, transform: (CadLayer) -> CadLayer) {
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Update Layer '$oldName'")
-        val updatedLayers = doc.layers.map { if (it.name == oldName) transform(it) else it }
-        val newLayerName = updatedLayers.firstOrNull { l -> doc.layers.none { it.name == l.name } }?.name
-        val updatedEntities = if (newLayerName != null) {
-            doc.entities.map { if (it.layerName == oldName) it.copyCommon(layerName = newLayerName) else it }
-        } else doc.entities
-        val nextCurrent = if (doc.currentLayerName == oldName && newLayerName != null) newLayerName else doc.currentLayerName
-        commitDocChange(doc.copy(layers = updatedLayers, entities = updatedEntities, currentLayerName = nextCurrent, isDirty = true), "Updated layer '$oldName'")
+        applyLayerResult(doc, LayerManagerService.updateLayer(doc, oldName, transform))
     }
 
     fun isolateLayer(name: String) {
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Isolate Layer '$name'")
-        val updated = doc.layers.map { l ->
-            if (l.name == name) l.copy(isOn = true, isFrozen = false) else l.copy(isOn = false)
-        }
-        commitDocChange(doc.copy(layers = updated, currentLayerName = name, isDirty = true), "Isolated layer '$name'")
+        applyLayerResult(doc, LayerManagerService.isolateLayer(doc, name))
     }
 
     fun showAllLayers() {
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Turn All Layers On")
-        val updated = doc.layers.map { it.copy(isOn = true) }
-        commitDocChange(doc.copy(layers = updated, isDirty = true), "All layers turned ON")
+        applyLayerResult(doc, LayerManagerService.showAllLayers(doc))
     }
 
     fun thawAllLayers() {
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Thaw All Layers")
-        val updated = doc.layers.map { it.copy(isFrozen = false) }
-        commitDocChange(doc.copy(layers = updated, isDirty = true), "All layers thawed")
+        applyLayerResult(doc, LayerManagerService.thawAllLayers(doc))
     }
 
     fun unlockAllLayers() {
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Unlock All Layers")
-        val updated = doc.layers.map { it.copy(isLocked = false) }
-        commitDocChange(doc.copy(layers = updated, isDirty = true), "All layers unlocked")
+        applyLayerResult(doc, LayerManagerService.unlockAllLayers(doc))
     }
 
     fun deleteLayer(name: String) {
-        if (name == "0") return
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Delete Layer '$name'")
-        val remaining = doc.layers.filterNot { it.name == name }
-        val reassigned = doc.entities.map { if (it.layerName == name) it.copyCommon(layerName = "0") else it }
-        val nextCurrent = if (doc.currentLayerName == name) "0" else doc.currentLayerName
-        commitDocChange(doc.copy(layers = remaining, entities = reassigned, currentLayerName = nextCurrent, isDirty = true), "Deleted layer '$name'")
+        applyLayerResult(doc, LayerManagerService.deleteLayer(doc, name))
+    }
+
+    fun purgeUnusedLayers() {
+        val doc = _uiState.value.document
+        applyLayerResult(doc, LayerManagerService.purgeUnusedLayers(doc))
+    }
+
+    fun moveSelectedToLayer(targetLayerName: String) {
+        val doc = _uiState.value.document
+        val selectedIds = doc.entities.filter { it.isSelected }.map { it.id }.toSet()
+        applyLayerResult(doc, LayerManagerService.moveEntitiesToLayer(doc, selectedIds, targetLayerName))
     }
 
     // Object Properties updates
@@ -1388,9 +1403,13 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun exportToUri(uri: Uri, format: ExportFormat) {
+        exportToUri(uri, ExportConfig(format = format))
+    }
+
+    fun exportToUri(uri: Uri, config: ExportConfig) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            val res = fileRepo.exportToUri(_uiState.value.document, uri, format)
+            _uiState.update { it.copy(isBusy = true, loadingMessage = "Exporting ${config.format.label}...") }
+            val res = fileRepo.exportToUri(_uiState.value.document, uri, config)
             res.fold(
                 onSuccess = { msg -> _uiState.update { it.copy(isBusy = false, statusBannerMessage = msg) } },
                 onFailure = { err -> _uiState.update { it.copy(isBusy = false, errorDialogPair = "Export Diagnostic" to (err.message ?: "Export failed")) } }

@@ -233,4 +233,59 @@ class DesktopEngineTest {
         assertNotNull(dimOutcome.measurement)
         assertTrue(dimOutcome.measurement!!.primaryValue.startsWith("20"))
     }
+
+    @Test
+    fun `desktop renderer and cadmaster codec handle hatches multilines mtext and vector toolbar icons`() {
+        val doc = CadDocument(
+            name = "DesktopCadMaster",
+            entities = listOf(
+                com.example.cad.model.CadEntity.CadHatch(
+                    layerName = "0",
+                    boundary = listOf(Vec2(0.0, 0.0), Vec2(30.0, 0.0), Vec2(30.0, 20.0), Vec2(0.0, 20.0)),
+                    patternName = "ANSI31"
+                ),
+                com.example.cad.model.CadEntity.CadMultiline(
+                    layerName = "0",
+                    points = listOf(Vec2(0.0, 30.0), Vec2(40.0, 30.0), Vec2(40.0, 50.0)),
+                    width = 5.0
+                ),
+                CadText(layerName = "0", position = Vec2(5.0, 5.0), text = "FLOOR\nPLAN", height = 4.0, isMultiline = true)
+            )
+        )
+        val tmpCadMaster = File.createTempFile("cad_master_test_", ".cadmaster")
+        try {
+            tmpCadMaster.outputStream().use { com.example.cad.io.CadMasterCodec.write(doc, it) }
+            val loaded = tmpCadMaster.inputStream().use {
+                com.example.cad.io.CadMasterCodec.read(it, "DesktopCadMaster")
+            }
+            assertEquals(3, loaded.entities.size)
+
+            val img = BufferedImage(640, 480, BufferedImage.TYPE_INT_RGB)
+            val g2 = img.createGraphics()
+            try {
+                DesktopRenderer.renderScene(
+                    g2 = g2,
+                    doc = loaded,
+                    viewport = DesktopViewport(viewWidthPx = 640.0, viewHeightPx = 480.0),
+                    snapSettings = SnapSettings(showLineweights = true),
+                    bgTheme = CanvasBackgroundTheme.CAD_BLACK,
+                    cursorWorld = Vec2(10.0, 10.0),
+                    snapResult = null,
+                    preview = PreviewGeometry()
+                )
+            } finally {
+                g2.dispose()
+            }
+        } finally {
+            tmpCadMaster.delete()
+        }
+
+        // Ensure custom vector toolbar icons render cleanly across Draw, Modify, and Dimension sets
+        val icon = DesktopToolbarIcons.drawToolIcon(com.example.cad.engine.DrawTool.MULTILINE, 20)
+        assertEquals(20, icon.iconWidth)
+        val modIcon = DesktopToolbarIcons.modifyToolIcon(com.example.cad.engine.ModifyTool.ALIGN, 20)
+        assertEquals(20, modIcon.iconHeight)
+        val dimIcon = DesktopToolbarIcons.dimensionToolIcon(com.example.cad.model.DimensionType.ORDINATE, 20)
+        assertEquals(20, dimIcon.iconWidth)
+    }
 }

@@ -775,4 +775,137 @@ class CadPureEngineTest {
         assertEquals(8.0, draftedLine.end.x, 1e-6)
         assertEquals(0.0, draftedLine.end.y, 1e-6)
     }
+
+    @Test
+    fun `cad master codec round trip preserves hatch multiline mtext blocks layouts and ordinate dims`() {
+        val doc = CadDocument(
+            name = "CadMasterSuite",
+            projectGroup = "Structural Engineering",
+            units = CadUnits.METERS,
+            entities = listOf(
+                com.example.cad.model.CadEntity.CadHatch(
+                    layerName = "0",
+                    boundary = listOf(Vec2(0.0, 0.0), Vec2(20.0, 0.0), Vec2(20.0, 10.0), Vec2(0.0, 10.0)),
+                    patternName = "ANSI31",
+                    scale = 1.5,
+                    angleDeg = 45.0,
+                    solidFill = false
+                ),
+                com.example.cad.model.CadEntity.CadMultiline(
+                    layerName = "0",
+                    points = listOf(Vec2(0.0, 20.0), Vec2(40.0, 20.0), Vec2(40.0, 50.0)),
+                    width = 6.0,
+                    isClosed = false
+                ),
+                CadText(
+                    layerName = "0",
+                    position = Vec2(5.0, 5.0),
+                    text = "LINE 1\nLINE 2",
+                    height = 3.5,
+                    isMultiline = true
+                ),
+                CadDimension(
+                    dimType = DimensionType.ORDINATE,
+                    p1 = Vec2(35.0, 18.0),
+                    p2 = Vec2(35.0, 18.0),
+                    dimLinePoint = Vec2(48.0, 18.0)
+                )
+            )
+        )
+        val out = ByteArrayOutputStream()
+        com.example.cad.io.CadMasterCodec.write(doc, out)
+        val decoded = com.example.cad.io.CadMasterCodec.read(ByteArrayInputStream(out.toByteArray()), "CadMasterSuite")
+        assertEquals("Structural Engineering", decoded.projectGroup)
+        assertEquals(CadUnits.METERS, decoded.units)
+        assertEquals(4, decoded.entities.size)
+        val hatch = decoded.entities[0] as com.example.cad.model.CadEntity.CadHatch
+        assertEquals("ANSI31", hatch.patternName)
+        assertEquals(4, hatch.boundary.size)
+        val mline = decoded.entities[1] as com.example.cad.model.CadEntity.CadMultiline
+        assertEquals(6.0, mline.width, 1e-6)
+        val mtext = decoded.entities[2] as CadText
+        assertTrue(mtext.isMultiline)
+        assertTrue(mtext.text.contains("LINE 2"))
+        val ordDim = decoded.entities[3] as CadDimension
+        assertEquals(DimensionType.ORDINATE, ordDim.dimType)
+
+        // DXF round-trip & SVG/PDF vector export on Hatch + Multiline + MText
+        val dxfOut = ByteArrayOutputStream()
+        DxfWriter.write(doc, dxfOut)
+        val dxfParsed = DxfParser.parse(ByteArrayInputStream(dxfOut.toByteArray()), "CadMasterDxf")
+        assertTrue(dxfParsed.entities.any { it is com.example.cad.model.CadEntity.CadHatch })
+        assertTrue(dxfParsed.entities.any { it is com.example.cad.model.CadEntity.CadMultiline })
+
+        val svgOut = ByteArrayOutputStream()
+        CadVectorExporter.exportToSvg(doc, svgOut, ExportConfig(format = ExportFormat.SVG))
+        assertTrue(svgOut.toString(Charsets.UTF_8.name()).contains("<polygon"))
+    }
+
+    @Test
+    fun `cad master new tools align lengthen boundary node parallel otrack and cli commands work end to end`() {
+        // CLI parsing for CAD MASTER tools
+        assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.MULTILINE), "MLINE: Specify start point of multiline"), CommandProcessor.parse("ML", null))
+        assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.HATCH), "HATCH: Tap inside closed boundary or pick boundary vertices"), CommandProcessor.parse("H", null))
+        assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.BOUNDARY), "BOUNDARY: Tap inside closed contour to extract boundary polyline"), CommandProcessor.parse("BO", null))
+        assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.MTEXT), "MTEXT: Specify insertion point for multiline text"), CommandProcessor.parse("MT", null))
+        assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.BLOCK), "BLOCK: Configure block definition from selected entities"), CommandProcessor.parse("B", null))
+        assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.INSERT), "INSERT: Choose block to place on canvas"), CommandProcessor.parse("I", null))
+        assertEquals(ParsedCliInput.OpenDialog("BLOCKS"), CommandProcessor.parse("BLOCKS", null))
+        assertEquals(ParsedCliInput.OpenDialog("DESIGNPROPS"), CommandProcessor.parse("DESIGNPROPS", null))
+        assertEquals(ParsedCliInput.OpenDialog("EXPLORER"), CommandProcessor.parse("EXPLORER", null))
+        assertEquals(ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.ORDINATE), "DIMORDINATE: Specify feature point, then leader endpoint"), CommandProcessor.parse("DOR", null))
+
+        // Lengthen line by +15
+        val line = CadLine(start = Vec2(0.0, 0.0), end = Vec2(10.0, 0.0))
+        val longer = GeometryOperations.lengthenLine(line, Vec2(10.0, 0.0), 15.0)
+        assertEquals(25.0, longer.start.distanceTo(longer.end), 1e-6)
+
+        // Align segment from (0,0)-(10,0) onto (100,100)-(100,120)
+        val aligned = GeometryOperations.alignEntities(
+            listOf(line),
+            Vec2(0.0, 0.0),
+            Vec2(100.0, 100.0),
+            Vec2(10.0, 0.0),
+            Vec2(100.0, 120.0)
+        ).first() as CadLine
+        assertEquals(100.0, aligned.start.x, 1e-6)
+        assertEquals(100.0, aligned.start.y, 1e-6)
+        assertEquals(100.0, aligned.end.x, 1e-6)
+        assertEquals(110.0, aligned.end.y, 1e-6)
+
+        // Boundary detection inside enclosed rectangle
+        val box = CadPolyline(
+            points = listOf(Vec2(0.0, 0.0), Vec2(40.0, 0.0), Vec2(40.0, 30.0), Vec2(0.0, 30.0)),
+            isClosed = true
+        )
+        val detectedBoundary = GeometryOperations.findClosedBoundaryAt(Vec2(20.0, 15.0), listOf(box))
+        assertNotNull(detectedBoundary)
+        assertEquals(4, detectedBoundary!!.size)
+
+        // Osnap NODE on CadPoint + OTRACK alignment
+        val ptEntity = com.example.cad.model.CadEntity.CadPoint(position = Vec2(25.0, 40.0))
+        val nodeSnap = SnapEngine.resolveSnap(
+            rawWorldPoint = Vec2(25.2, 40.2),
+            anchorPoint = null,
+            entities = listOf(ptEntity),
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = SnapSettings(osnapEnabled = true, enabledOsnaps = setOf(OsnapType.NODE)),
+            snapToleranceWorld = 2.0
+        )
+        assertEquals(OsnapType.NODE, nodeSnap.osnapType)
+
+        // OTRACK snaps cursor X onto anchor X=25.0 when tracking is enabled
+        val otrackRes = SnapEngine.resolveSnap(
+            rawWorldPoint = Vec2(25.4, 80.0),
+            anchorPoint = Vec2(25.0, 10.0),
+            entities = listOf(ptEntity),
+            blocks = emptyMap(),
+            visibleLayerNames = setOf("0"),
+            snapSettings = SnapSettings(osnapEnabled = true, osnapTrackingEnabled = true, polarTracking = false),
+            snapToleranceWorld = 2.0
+        )
+        assertEquals(25.0, otrackRes.point.x, 1e-6)
+        assertEquals(80.0, otrackRes.point.y, 1e-6)
+    }
 }

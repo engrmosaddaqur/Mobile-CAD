@@ -8,6 +8,7 @@ enum class WorkspacePanelTab(val label: String) {
     MODIFY("Modify"),
     DIMENSION("Dimension"),
     LAYERS("Layers"),
+    BLOCKS("Blocks"),
     MEASURE("Measure"),
     PROPERTIES("Properties")
 }
@@ -23,9 +24,15 @@ enum class DrawTool(val commandName: String, val label: String) {
     ELLIPSE("ELLIPSE", "Ellipse"),
     SPLINE("SPLINE", "Spline"),
     TEXT("TEXT", "Text"),
+    MTEXT("MTEXT", "Multiline Text"),
     POINT("POINT", "Point"),
     RAY("RAY", "Ray"),
-    XLINE("XLINE", "XLine")
+    XLINE("XLINE", "Construction Line"),
+    MULTILINE("MLINE", "Multiline"),
+    HATCH("HATCH", "Hatch"),
+    BOUNDARY("BOUNDARY", "Boundary"),
+    BLOCK("BLOCK", "Block",),
+    INSERT("INSERT", "Insert Block")
 }
 
 enum class ModifyTool(val commandName: String, val label: String, val isImmediateAction: Boolean = false) {
@@ -41,6 +48,8 @@ enum class ModifyTool(val commandName: String, val label: String, val isImmediat
     CHAMFER("CHAMFER", "Chamfer"),
     SCALE("SCALE", "Scale"),
     ARRAY("ARRAY", "Array"),
+    ALIGN("ALIGN", "Align"),
+    LENGTHEN("LENGTHEN", "Lengthen"),
     EXPLODE("EXPLODE", "Explode", isImmediateAction = true),
     JOIN("JOIN", "Join", isImmediateAction = true),
     BREAK("BREAK", "Break"),
@@ -99,7 +108,16 @@ data class ToolNumericConfig(
     val arrayRowSpacing: Double = 25.0,
     val arrayColSpacing: Double = 25.0,
     val arrayPolarCount: Int = 6,
-    val arrayPolarAngleDeg: Double = 360.0
+    val arrayPolarAngleDeg: Double = 360.0,
+    val multilineWidth: Double = 10.0,
+    val hatchPatternName: String = "ANSI31",
+    val hatchScale: Double = 1.0,
+    val hatchAngleDeg: Double = 45.0,
+    val hatchSolidFill: Boolean = false,
+    val lengthenDelta: Double = 10.0,
+    val insertBlockName: String = "",
+    val insertScale: Double = 1.0,
+    val insertRotationDeg: Double = 0.0
 )
 
 data class MeasurementReadout(

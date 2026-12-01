@@ -61,6 +61,11 @@ object GeometryEngine {
                 entity.p3?.let { pts.add(it) }
                 Bounds2D.fromPoints(pts)
             }
+            is CadHatch -> Bounds2D.fromPoints(entity.boundary)
+            is CadMultiline -> {
+                val expand = entity.width * 0.5
+                Bounds2D.fromPoints(entity.points).expand(expand)
+            }
         }
     }
 
@@ -273,7 +278,51 @@ object GeometryEngine {
                 val (d2, pt2) = pointToSegmentDistance(p, entity.p2, entity.dimLinePoint)
                 if (d1 < d2) d1 to pt1 else d2 to pt2
             }
+            is CadHatch -> {
+                val pts = entity.boundary
+                if (pts.isEmpty()) return Double.POSITIVE_INFINITY to p
+                if (pts.size == 1) return p.distanceTo(pts[0]) to pts[0]
+                var bestDist = Double.POSITIVE_INFINITY
+                var bestPt = pts[0]
+                for (i in pts.indices) {
+                    val a = pts[i]
+                    val b = pts[(i + 1) % pts.size]
+                    val (d, pt) = pointToSegmentDistance(p, a, b)
+                    if (d < bestDist) { bestDist = d; bestPt = pt }
+                }
+                if (pointInPolygon(p, pts)) min(bestDist, 0.25) to bestPt else bestDist to bestPt
+            }
+            is CadMultiline -> {
+                val (left, right) = GeometryOperations.multilineOffsetPolygons(entity)
+                val allChains = listOf(entity.points, left, right)
+                var bestDist = Double.POSITIVE_INFINITY
+                var bestPt = entity.points.firstOrNull() ?: p
+                for (pts in allChains) {
+                    if (pts.size < 2) continue
+                    val count = if (entity.isClosed) pts.size else pts.size - 1
+                    for (i in 0 until count) {
+                        val (d, pt) = pointToSegmentDistance(p, pts[i], pts[(i + 1) % pts.size])
+                        if (d < bestDist) { bestDist = d; bestPt = pt }
+                    }
+                }
+                bestDist to bestPt
+            }
         }
+    }
+
+    fun pointInPolygon(p: Vec2, polygon: List<Vec2>): Boolean {
+        if (polygon.size < 3) return false
+        var inside = false
+        var j = polygon.size - 1
+        for (i in polygon.indices) {
+            val pi = polygon[i]
+            val pj = polygon[j]
+            val intersects = ((pi.y > p.y) != (pj.y > p.y)) &&
+                (p.x < (pj.x - pi.x) * (p.y - pi.y) / ((pj.y - pi.y).takeIf { abs(it) > 1e-12 } ?: 1e-12) + pi.x)
+            if (intersects) inside = !inside
+            j = i
+        }
+        return inside
     }
 
     fun hitTest(
@@ -429,6 +478,20 @@ object GeometryEngine {
             is CadBlockReference -> {
                 val def = blocks[entity.blockName] ?: return emptyList()
                 explodeBlockReference(entity, def).flatMap { entityToSegments(it, blocks) }
+            }
+            is CadHatch -> {
+                if (entity.boundary.size < 2) emptyList()
+                else entity.boundary.indices.map { i -> entity.boundary[i] to entity.boundary[(i + 1) % entity.boundary.size] }
+            }
+            is CadMultiline -> {
+                val (left, right) = GeometryOperations.multilineOffsetPolygons(entity)
+                val out = mutableListOf<Pair<Vec2, Vec2>>()
+                for (pts in listOf(left, right)) {
+                    if (pts.size < 2) continue
+                    val count = if (entity.isClosed) pts.size else pts.size - 1
+                    for (i in 0 until count) out.add(pts[i] to pts[(i + 1) % pts.size])
+                }
+                out
             }
             else -> emptyList()
         }
@@ -616,6 +679,12 @@ object GeometryEngine {
                 val sweep = normalizeSweepDeg(a1, a2)
                 r * Math.toRadians(sweep) * scaleFactor
             }
+            DimensionType.ORDINATE -> {
+                val dx = abs(dim.dimLinePoint.x - dim.p1.x)
+                val dy = abs(dim.dimLinePoint.y - dim.p1.y)
+                val coord = if (dy >= dx) dim.p1.x else dim.p1.y
+                abs(coord) * scaleFactor
+            }
             DimensionType.LEADER, DimensionType.MULTILEADER -> dim.p1.distanceTo(dim.p2) * scaleFactor
         }
     }
@@ -696,6 +765,28 @@ object GeometryEngine {
                 radius = e.radius * avgScale,
                 startAngleDeg = e.startAngleDeg + rotDeg,
                 endAngleDeg = e.endAngleDeg + rotDeg
+            )
+            is CadEllipse -> e.copy(
+                id = CadEntity.newEntityId(),
+                layerName = layer,
+                center = transformPoint(e.center, base, ins, sx, sy, rotRad),
+                majorAxisEndOffset = e.majorAxisEndOffset.rotateAround(Vec2.ZERO, rotRad) * avgScale
+            )
+            is CadSpline -> e.copy(
+                id = CadEntity.newEntityId(),
+                layerName = layer,
+                controlPoints = e.controlPoints.map { transformPoint(it, base, ins, sx, sy, rotRad) }
+            )
+            is CadHatch -> e.copy(
+                id = CadEntity.newEntityId(),
+                layerName = layer,
+                boundary = e.boundary.map { transformPoint(it, base, ins, sx, sy, rotRad) }
+            )
+            is CadMultiline -> e.copy(
+                id = CadEntity.newEntityId(),
+                layerName = layer,
+                points = e.points.map { transformPoint(it, base, ins, sx, sy, rotRad) },
+                width = e.width * avgScale
             )
             is CadPoint -> e.copy(
                 id = CadEntity.newEntityId(),

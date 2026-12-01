@@ -75,7 +75,7 @@ data class CadWorkspaceUiState(
     val measurement: MeasurementReadout? = null,
     val commandPrompt: String = "Ready — Select a tool or type a command (LINE, CIRCLE, MOVE...)",
     val commandHistory: List<CommandHistoryEntry> = listOf(
-        CommandHistoryEntry("MOBILE CAD Engine v1.0 initialized. Offline DXF AC1024 engine ready.")
+        CommandHistoryEntry("CAD MASTER Engine v2.0 initialized. Native .cadmaster & DXF AC1024 engine ready.")
     ),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -93,6 +93,9 @@ data class CadWorkspaceUiState(
     val isFullScreen: Boolean = false,
     val showPlotPreview: Boolean = false,
     val pendingTextInsertAt: Vec2? = null,
+    val pendingMTextIsMultiline: Boolean = false,
+    val pendingInsertBlockName: String? = null,
+    val clipboardEntities: List<CadEntity> = emptyList(),
     val pendingOpenDialog: String? = null,
     val showCanvasContextMenu: Boolean = false,
     val lastCommandInput: String = "LINE",
@@ -477,16 +480,20 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             zoom = state.viewport.zoom,
             isTouchInput = true
         )
-        if (state.activeTool is ActiveTool.Draw && state.activeTool.tool == DrawTool.TEXT) {
+        if (state.activeTool is ActiveTool.Draw &&
+            (state.activeTool.tool == DrawTool.TEXT || state.activeTool.tool == DrawTool.MTEXT)
+        ) {
+            val isMt = state.activeTool.tool == DrawTool.MTEXT
             _uiState.update {
                 it.copy(
                     pendingTextInsertAt = snap.point,
+                    pendingMTextIsMultiline = isMt,
                     cursorWorld = snap.point,
                     snapResult = snap,
                     lockedSnap = null,
                     snapCycleIndex = 0,
                     isTouchSnapSliding = false,
-                    commandPrompt = "TEXT: Enter text content and style in dialog"
+                    commandPrompt = if (isMt) "MTEXT: Enter multiline text in dialog" else "TEXT: Enter text content and style in dialog"
                 )
             }
             return
@@ -506,7 +513,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun dismissPendingTextPlace() {
-        _uiState.update { it.copy(pendingTextInsertAt = null) }
+        _uiState.update { it.copy(pendingTextInsertAt = null, pendingMTextIsMultiline = false) }
     }
 
     fun commitPlacedText(
@@ -515,7 +522,8 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         height: Double,
         rotationDeg: Double,
         styleName: String,
-        alignment: CadTextAlignment
+        alignment: CadTextAlignment,
+        isMultiline: Boolean = _uiState.value.pendingMTextIsMultiline
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -523,7 +531,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             return
         }
         val doc = _uiState.value.document
-        pushUndoSnapshot(doc, "Add Text '$clean'")
+        pushUndoSnapshot(doc, if (isMultiline) "Add MText '$clean'" else "Add Text '$clean'")
         val entity = CadText(
             layerName = doc.currentLayerName,
             position = position,
@@ -531,7 +539,8 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             height = height.coerceIn(0.5, 500.0),
             rotationDeg = rotationDeg,
             textStyleName = styleName,
-            alignment = alignment
+            alignment = alignment,
+            isMultiline = isMultiline
         )
         val nextDoc = doc.copy(
             entities = doc.entities + entity,
@@ -541,11 +550,12 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update {
             it.copy(
                 pendingTextInsertAt = null,
+                pendingMTextIsMultiline = false,
                 activeTool = ActiveTool.Select,
                 session = ToolSession()
             )
         }
-        commitDocChange(nextDoc, "Placed text \"$clean\"")
+        commitDocChange(nextDoc, "Placed ${if (isMultiline) "multiline " else ""}text \"$clean\"")
     }
 
     private fun isTouchPointPlacementTool(tool: ActiveTool): Boolean = when (tool) {
@@ -710,6 +720,30 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun selectTool(tool: ActiveTool) {
+        if (tool is ActiveTool.Draw && tool.tool == DrawTool.BLOCK) {
+            _uiState.update { it.copy(pendingOpenDialog = "BLOCKS") }
+            return
+        }
+        if (tool is ActiveTool.Draw && tool.tool == DrawTool.INSERT) {
+            val state = _uiState.value
+            val blocks = state.document.blocks
+            if (blocks.isEmpty()) {
+                _uiState.update { it.copy(pendingOpenDialog = "BLOCKS", commandPrompt = "No blocks defined yet — create a block first") }
+                return
+            }
+            val chosen = state.toolConfig.insertBlockName.takeIf { it in blocks } ?: blocks.keys.first()
+            _uiState.update {
+                it.copy(
+                    toolConfig = it.toolConfig.copy(insertBlockName = chosen),
+                    pendingInsertBlockName = chosen,
+                    pendingOpenDialog = "INSERT_BLOCK",
+                    activeTool = tool,
+                    session = ToolSession(),
+                    commandPrompt = "INSERT '$chosen': Tap canvas or configure insertion"
+                )
+            }
+            return
+        }
         if (tool is ActiveTool.Modify && tool.tool.isImmediateAction) {
             executeImmediateModify(tool.tool)
             return
@@ -760,15 +794,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 if (state.activeTool is ActiveTool.Select) {
                     _uiState.update { it.copy(cursorWorld = parsed.point, commandPrompt = "Cursor moved to (${parsed.point.x}, ${parsed.point.y})") }
                 } else {
-                    val outcome = CadToolExecutor.handlePointTap(
-                        activeTool = state.activeTool,
-                        point = parsed.point,
-                        doc = state.document,
-                        session = state.session,
-                        config = state.toolConfig,
-                        hitToleranceWorld = 24.0 / state.viewport.zoom
-                    )
-                    applyToolOutcome(outcome, SnapResult(parsed.point))
+                    commitSnappedToolPoint(SnapResult(parsed.point), state)
                 }
             }
             is ParsedCliInput.ScalarValue -> handleScalarInput(parsed.value)
@@ -787,6 +813,8 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 "GRID" -> toggleGrid()
                 "OSNAP" -> toggleOsnap()
                 "POLAR" -> togglePolar()
+                "OTRACK" -> toggleOtrack()
+                "LWT" -> toggleLineweight()
             }
             is ParsedCliInput.SelectAll -> selectAll()
             is ParsedCliInput.DeselectAll -> deselectAll()
@@ -796,11 +824,15 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 "PREVIEW" -> setPlotPreview(true)
                 "FULLSCREEN" -> toggleFullScreen()
                 "PROPERTIES" -> _uiState.update { it.copy(activePanelTab = WorkspacePanelTab.PROPERTIES) }
+                "BLOCKS" -> _uiState.update { it.copy(activePanelTab = WorkspacePanelTab.BLOCKS, pendingOpenDialog = "BLOCKS") }
+                "CUT_CLIP" -> cutSelection()
+                "COPY_CLIP" -> copySelection()
+                "PASTE_CLIP" -> pasteSelection()
                 else -> _uiState.update { it.copy(pendingOpenDialog = parsed.kind) }
             }
             is ParsedCliInput.UndoCommand -> undo(parsed.steps)
             is ParsedCliInput.RedoCommand -> redo(parsed.steps)
-            is ParsedCliInput.Help -> appendHistory("Commands: LINE(L), PLINE(PL), REC, CIRCLE(C), ARC(A), ELLIPSE, SPLINE, TEXT(T), MOVE(M), COPY(CO), ROTATE(RO), MIRROR(MI), OFFSET(O), TRIM(TR), EXTEND(EX), FILLET(F), CHAMFER(CHA), SCALE(SC), ARRAY(AR), UNDO(U), REDO, STYLE(ST), DIMSTYLE(DST), UNITS(UN), DSETTINGS(DS), LAYERS, PREVIEW(PRE), FULLSCREEN(FS), CUI(CUSTOMIZE), DIST(DI), AREA, ID, ZE, ZP, PAN, SAVE. Coords: x,y | @dx,dy | @dist<ang")
+            is ParsedCliInput.Help -> appendHistory("Commands: LINE(L), PLINE(PL), MLINE(ML), REC, CIRCLE(C), ARC(A), ELLIPSE, SPLINE, HATCH(H), BOUNDARY(BO), BLOCK(B), INSERT(I), TEXT(T), MTEXT(MT), MOVE(M), COPY(CO), ROTATE(RO), MIRROR(MI), OFFSET(O), TRIM(TR), EXTEND(EX), FILLET(F), CHAMFER(CHA), SCALE(SC), ARRAY(AR), ALIGN(AL), LENGTHEN(LEN), DLI, DAL, DAN, DRA, DDI, DOR, UNDO(U), REDO, STYLE(ST), DIMSTYLE(DST), UNITS(UN), DSETTINGS(DS), LAYERS, CUI, PRE, FS, CUTCLIP, COPYCLIP, PASTECLIP, ZE, PAN, SAVE.")
             is ParsedCliInput.Unknown -> appendHistory("Unknown command '${parsed.raw}'. Type HELP for list.", isError = true)
         }
     }
@@ -822,6 +854,39 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                     )
                     return
                 }
+                DrawTool.MULTILINE -> if (pts.size >= 2) {
+                    val closed = closeShape && pts.size >= 3
+                    pushUndoSnapshot(doc, if (closed) "Close Multiline" else "Finish Multiline")
+                    val ml = CadMultiline(
+                        layerName = doc.currentLayerName,
+                        points = pts,
+                        width = state.toolConfig.multilineWidth,
+                        isClosed = closed
+                    )
+                    _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession()) }
+                    commitDocChange(
+                        doc.copy(entities = doc.entities + ml, isDirty = true),
+                        "Multiline created (${pts.size} vertices, W=${state.toolConfig.multilineWidth})"
+                    )
+                    return
+                }
+                DrawTool.HATCH -> if (pts.size >= 3) {
+                    pushUndoSnapshot(doc, "Finish Hatch")
+                    val hatch = CadHatch(
+                        layerName = doc.currentLayerName,
+                        boundary = pts,
+                        patternName = if (state.toolConfig.hatchSolidFill) "SOLID" else state.toolConfig.hatchPatternName,
+                        scale = state.toolConfig.hatchScale,
+                        angleDeg = state.toolConfig.hatchAngleDeg,
+                        solidFill = state.toolConfig.hatchSolidFill
+                    )
+                    _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession()) }
+                    commitDocChange(
+                        doc.copy(entities = doc.entities + hatch, isDirty = true),
+                        "Created ${hatch.patternName} Hatch (${pts.size} boundary pts)"
+                    )
+                    return
+                }
                 DrawTool.SPLINE -> if (pts.size >= 3) {
                     pushUndoSnapshot(doc, "Finish Spline")
                     val spline = CadSpline(layerName = doc.currentLayerName, controlPoints = pts)
@@ -833,6 +898,19 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                     return
                 }
                 else -> Unit
+            }
+            is ActiveTool.Modify -> if (active.tool == ModifyTool.ALIGN && pts.size >= 2 && doc.entities.any { it.isSelected }) {
+                val locked = doc.layers.filter { it.isLocked }.map { it.name }.toSet()
+                pushUndoSnapshot(doc, "Align 1-Point Pair")
+                val delta = pts[1] - pts[0]
+                val updated = GeometryOperations.updateAssociativeDimensions(
+                    doc.entities.map { e ->
+                        if (e.isSelected && e.layerName !in locked) GeometryOperations.translate(e, delta, newId = false) else e
+                    }
+                )
+                _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession()) }
+                commitDocChange(doc.copy(entities = updated, isDirty = true), "Aligned selected entity(ies)")
+                return
             }
             is ActiveTool.Dimensioning -> if (pts.size >= 2) {
                 val dim = CadDimensioningEngine.buildDimensionEntity(
@@ -1111,6 +1189,11 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             "act:ORTHO" -> toggleOrtho()
             "act:GRIDSNAP" -> toggleGridSnap()
             "act:POLAR" -> togglePolar()
+            "act:OTRACK" -> toggleOtrack()
+            "act:LWT" -> toggleLineweight()
+            "act:CUT_CLIP" -> cutSelection()
+            "act:COPY_CLIP" -> copySelection()
+            "act:PASTE_CLIP" -> pasteSelection()
             "act:FULLSCREEN" -> toggleFullScreen()
             "act:PLOT_PREVIEW" -> setPlotPreview(true)
             "act:ZOOM_EXTENTS" -> zoomExtents()
@@ -1120,6 +1203,9 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             "dlg:DIMSTYLE" -> _uiState.update { it.copy(pendingOpenDialog = "DIMSTYLE") }
             "dlg:UNITS" -> _uiState.update { it.copy(pendingOpenDialog = "UNITS") }
             "dlg:CUSTOMIZE" -> _uiState.update { it.copy(pendingOpenDialog = "CUSTOMIZE") }
+            "dlg:BLOCKS" -> _uiState.update { it.copy(pendingOpenDialog = "BLOCKS") }
+            "dlg:EXPLORER" -> _uiState.update { it.copy(pendingOpenDialog = "EXPLORER") }
+            "dlg:DESIGNPROPS" -> _uiState.update { it.copy(pendingOpenDialog = "DESIGNPROPS") }
             else -> {
                 if (actionId.startsWith("tool:")) {
                     val trigger = actionId.substringAfterLast(':')
@@ -1227,7 +1313,7 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         if (steps == 1 &&
             current.session.collectedPoints.isNotEmpty() &&
             activeTool is ActiveTool.Draw &&
-            activeTool.tool != DrawTool.LINE
+            activeTool.tool in setOf(DrawTool.POLYLINE, DrawTool.SPLINE, DrawTool.MULTILINE, DrawTool.HATCH)
         ) {
             val remaining = current.session.collectedPoints.dropLast(1)
             val msg = "Removed last vertex (${remaining.size} point(s) active)"
@@ -1310,11 +1396,122 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun toggleOrtho() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(orthoMode = !it.snapSettings.orthoMode)) }
     fun togglePolar() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(polarTracking = !it.snapSettings.polarTracking)) }
     fun toggleOsnap() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(osnapEnabled = !it.snapSettings.osnapEnabled)) }
+    fun toggleOtrack() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(osnapTrackingEnabled = !it.snapSettings.osnapTrackingEnabled)) }
+    fun toggleLineweight() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(showLineweights = !it.snapSettings.showLineweights)) }
     fun toggleDynamicInput() = _uiState.update { it.copy(snapSettings = it.snapSettings.copy(dynamicInput = !it.snapSettings.dynamicInput)) }
     fun toggleOsnapMode(mode: OsnapType) = _uiState.update { state ->
         val cur = state.snapSettings.enabledOsnaps
         val next = if (mode in cur) cur - mode else cur + mode
         state.copy(snapSettings = state.snapSettings.copy(enabledOsnaps = next))
+    }
+
+    fun copySelection() {
+        val selected = _uiState.value.selectedEntities
+        if (selected.isEmpty()) {
+            _uiState.update { it.copy(commandPrompt = "COPYCLIP: Select objects first") }
+            return
+        }
+        val cloned = selected.map { it.copyCommon(isSelected = false) }
+        _uiState.update {
+            it.copy(
+                clipboardEntities = cloned,
+                commandPrompt = "Copied ${cloned.size} object(s) to clipboard"
+            )
+        }
+        appendHistory("COPYCLIP: ${cloned.size} object(s) copied")
+    }
+
+    fun cutSelection() {
+        val state = _uiState.value
+        val doc = state.document
+        val locked = doc.layers.filter { it.isLocked }.map { it.name }.toSet()
+        val selected = state.selectedEntities.filter { it.layerName !in locked }
+        if (selected.isEmpty()) {
+            _uiState.update { it.copy(commandPrompt = "CUTCLIP: Select unlocked objects first") }
+            return
+        }
+        val cloned = selected.map { it.copyCommon(isSelected = false) }
+        val ids = selected.map { it.id }.toSet()
+        pushUndoSnapshot(doc, "Cut ${selected.size} object(s)")
+        _uiState.update { it.copy(clipboardEntities = cloned) }
+        commitDocChange(doc.copy(entities = doc.entities.filterNot { it.id in ids }, isDirty = true), "Cut ${cloned.size} object(s)")
+    }
+
+    fun pasteSelection(offset: Vec2 = Vec2(10.0, 10.0)) {
+        val state = _uiState.value
+        if (state.clipboardEntities.isEmpty()) {
+            _uiState.update { it.copy(commandPrompt = "PASTECLIP: Clipboard is empty") }
+            return
+        }
+        val doc = state.document
+        pushUndoSnapshot(doc, "Paste ${state.clipboardEntities.size} object(s)")
+        val pasted = state.clipboardEntities.map {
+            GeometryOperations.translate(it, offset, newId = true).copyCommon(isSelected = true)
+        }
+        val cleared = doc.entities.map { if (it.isSelected) it.copyCommon(isSelected = false) else it }
+        commitDocChange(
+            doc.copy(entities = cleared + pasted, isDirty = true),
+            "Pasted ${pasted.size} object(s)"
+        )
+    }
+
+    fun createBlockDefinition(name: String, basePoint: Vec2? = null): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        val state = _uiState.value
+        val doc = state.document
+        val selected = doc.entities.filter { it.isSelected }
+        if (selected.isEmpty()) {
+            _uiState.update { it.copy(commandPrompt = "BLOCK: Select at least one entity first") }
+            return false
+        }
+        val bounds = GeometryEngine.boundsOfAll(selected, doc.blocks)
+        val bp = basePoint ?: bounds.center
+        val blockDef = com.example.cad.model.CadBlockDefinition(
+            name = clean,
+            basePoint = bp,
+            entities = selected.map { it.copyCommon(isSelected = false) }
+        )
+        pushUndoSnapshot(doc, "Define Block '$clean'")
+        val nextBlocks = doc.blocks + (clean to blockDef)
+        commitDocChange(doc.copy(blocks = nextBlocks, isDirty = true), "Created block '$clean' (${selected.size} entities)")
+        return true
+    }
+
+    fun insertBlockReference(
+        blockName: String,
+        insertionPoint: Vec2,
+        scale: Double = 1.0,
+        rotationDeg: Double = 0.0
+    ) {
+        val doc = _uiState.value.document
+        if (blockName !in doc.blocks) return
+        pushUndoSnapshot(doc, "Insert Block '$blockName'")
+        val ref = CadBlockReference(
+            layerName = doc.currentLayerName,
+            blockName = blockName,
+            insertionPoint = insertionPoint,
+            scaleX = scale.coerceIn(0.01, 1000.0),
+            scaleY = scale.coerceIn(0.01, 1000.0),
+            rotationDeg = rotationDeg
+        )
+        _uiState.update {
+            it.copy(
+                activeTool = ActiveTool.Select,
+                pendingInsertBlockName = null,
+                toolConfig = it.toolConfig.copy(insertBlockName = blockName, insertScale = scale, insertRotationDeg = rotationDeg)
+            )
+        }
+        commitDocChange(doc.copy(entities = doc.entities + ref, isDirty = true), "Inserted block '$blockName'")
+    }
+
+    fun deleteBlockDefinition(blockName: String) {
+        val doc = _uiState.value.document
+        if (blockName !in doc.blocks) return
+        pushUndoSnapshot(doc, "Delete Block '$blockName'")
+        val nextBlocks = doc.blocks - blockName
+        val remaining = doc.entities.filterNot { it is CadBlockReference && it.blockName == blockName }
+        commitDocChange(doc.copy(blocks = nextBlocks, entities = remaining, isDirty = true), "Deleted block '$blockName'")
     }
 
     fun updateSnapSettings(transform: (SnapSettings) -> SnapSettings) {
@@ -1596,6 +1793,59 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             doc.copy(layouts = remaining, activeLayoutId = nextActive, isDirty = true),
             "Deleted layout '${target.name}'"
         )
+    }
+
+    fun updateDesignProperties(
+        drawingName: String,
+        projectGroup: String,
+        titleBlockTitle: String,
+        titleBlockDrawingNo: String,
+        titleBlockAuthor: String,
+        paperWidthMm: Double,
+        paperHeightMm: Double
+    ) {
+        val doc = _uiState.value.document
+        val cleanName = drawingName.trim().ifEmpty { doc.name }
+        val cleanGroup = projectGroup.trim().ifEmpty { doc.projectGroup }
+        pushUndoSnapshot(doc, "Update Design Properties")
+        val updatedLayouts = doc.layouts.map { layout ->
+            if (layout.id == doc.activeLayoutId) {
+                layout.copy(
+                    titleBlockTitle = titleBlockTitle.trim().ifEmpty { layout.titleBlockTitle },
+                    titleBlockDrawingNo = titleBlockDrawingNo.trim().ifEmpty { layout.titleBlockDrawingNo },
+                    titleBlockAuthor = titleBlockAuthor.trim().ifEmpty { layout.titleBlockAuthor },
+                    paperWidthMm = paperWidthMm.coerceIn(50.0, 5000.0),
+                    paperHeightMm = paperHeightMm.coerceIn(50.0, 5000.0)
+                )
+            } else layout
+        }
+        commitDocChange(
+            doc.copy(
+                name = cleanName,
+                projectGroup = cleanGroup,
+                layouts = updatedLayouts,
+                isDirty = true
+            ),
+            "Updated design properties for '$cleanName'"
+        )
+    }
+
+    fun focusEntityById(entityId: String) {
+        val state = _uiState.value
+        val doc = state.document
+        val target = doc.entities.firstOrNull { it.id == entityId } ?: return
+        val updated = doc.entities.map { it.copyCommon(isSelected = it.id == entityId) }
+        val bounds = GeometryEngine.boundsOf(target, doc.blocks).expand(20.0)
+        val nextDoc = doc.copy(entities = updated)
+        _uiState.update {
+            it.copy(
+                document = nextDoc,
+                viewport = it.viewport.zoomToBounds(bounds),
+                activeTool = ActiveTool.Select,
+                commandPrompt = "Focused ${target::class.simpleName?.removePrefix("Cad")} on layer '${target.layerName}'"
+            )
+        }
+        scheduleSpatialIndexRebuild(nextDoc)
     }
 
     // Saving, Save As, Importing, Exporting

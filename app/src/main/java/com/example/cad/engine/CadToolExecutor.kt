@@ -152,7 +152,24 @@ object CadToolExecutor {
                     PreviewGeometry(entities = listOf(CadXLine(layerName = layer, origin = pts[0], direction = (cur - pts[0]).normalized())))
                 } else PreviewGeometry()
 
-                DrawTool.POINT, DrawTool.TEXT -> PreviewGeometry()
+                DrawTool.MULTILINE -> if (pts.isNotEmpty()) {
+                    val all = pts + cur
+                    PreviewGeometry(
+                        entities = listOf(CadMultiline(layerName = layer, points = all, width = config.multilineWidth)),
+                        measurementText = String.format(Locale.US, "ML W=%.1f %s", config.multilineWidth, doc.units.shortLabel),
+                        measurementAnchor = cur
+                    )
+                } else PreviewGeometry()
+
+                DrawTool.HATCH -> if (pts.isNotEmpty()) {
+                    PreviewGeometry(
+                        entities = listOf(CadPolyline(layerName = layer, points = pts + cur, isClosed = true)),
+                        measurementText = "HATCH (${pts.size + 1} pts)",
+                        measurementAnchor = cur
+                    )
+                } else PreviewGeometry()
+
+                DrawTool.POINT, DrawTool.TEXT, DrawTool.MTEXT, DrawTool.BOUNDARY, DrawTool.BLOCK, DrawTool.INSERT -> PreviewGeometry()
             }
 
             is ActiveTool.Modify -> when (activeTool.tool) {
@@ -170,6 +187,17 @@ object CadToolExecutor {
                     val ghosts = doc.entities.filter { it.isSelected }.map { GeometryOperations.mirror(it, pts[0], cur, newId = true) }
                     PreviewGeometry(entities = ghosts + CadLine(layerName = "CONSTRUCTION", start = pts[0], end = cur))
                 } else PreviewGeometry()
+
+                ModifyTool.ALIGN -> when (pts.size) {
+                    1 -> PreviewGeometry(entities = listOf(CadLine(layerName = "CONSTRUCTION", start = pts[0], end = cur)))
+                    3 -> PreviewGeometry(
+                        entities = listOf(
+                            CadLine(layerName = "CONSTRUCTION", start = pts[0], end = pts[1]),
+                            CadLine(layerName = "CONSTRUCTION", start = pts[2], end = cur)
+                        )
+                    )
+                    else -> PreviewGeometry()
+                }
 
                 else -> PreviewGeometry()
             }
@@ -231,6 +259,22 @@ object CadToolExecutor {
                     )
                     val v = GeometryEngine.computeDimensionValue(previewDim, doc.dimensionStyle.scaleFactor)
                     val txt = CadFormatter.formatDimText(doc, previewDim.dimType, v)
+                    PreviewGeometry(
+                        entities = listOf(previewDim),
+                        measurementText = txt,
+                        measurementAnchor = cur
+                    )
+                }
+                pts.size == 1 && activeTool.type == DimensionType.ORDINATE -> {
+                    val previewDim = CadDimension(
+                        layerName = "DIMENSIONS",
+                        dimType = DimensionType.ORDINATE,
+                        p1 = pts[0],
+                        p2 = pts[0],
+                        dimLinePoint = cur
+                    )
+                    val v = GeometryEngine.computeDimensionValue(previewDim, doc.dimensionStyle.scaleFactor)
+                    val txt = CadFormatter.formatDimText(doc, DimensionType.ORDINATE, v)
                     PreviewGeometry(
                         entities = listOf(previewDim),
                         measurementText = txt,
@@ -465,21 +509,73 @@ object CadToolExecutor {
                     shouldCommitHistory = true
                 )
             }
-            DrawTool.TEXT -> {
+            DrawTool.TEXT, DrawTool.MTEXT -> {
                 val style = doc.textStyleByName(doc.currentTextStyleName)
+                val isMulti = tool == DrawTool.MTEXT
                 val ent = CadText(
                     layerName = layer,
                     position = pt,
-                    text = "TEXT",
+                    text = if (isMulti) "MTEXT LINE 1\nLINE 2" else "TEXT",
                     height = style.height.coerceAtLeast(0.5),
                     textStyleName = style.name,
-                    alignment = style.alignment
+                    alignment = style.alignment,
+                    isMultiline = isMulti
                 )
                 ToolStepOutcome(
                     updatedDocument = doc.copy(entities = doc.entities + ent, isDirty = true),
                     nextSession = ToolSession(),
-                    promptMessage = "TEXT placed at (${fmt(pt.x)}, ${fmt(pt.y)})",
+                    promptMessage = "${tool.commandName} placed at (${fmt(pt.x)}, ${fmt(pt.y)})",
                     shouldCommitHistory = true
+                )
+            }
+            DrawTool.MULTILINE -> {
+                val nextPts = pts + pt
+                ToolStepOutcome(
+                    nextSession = session.copy(collectedPoints = nextPts),
+                    promptMessage = "MLINE (${nextPts.size} pts, W=${fmt(config.multilineWidth)}): Specify next point, Close, or Done"
+                )
+            }
+            DrawTool.HATCH -> {
+                if (pts.isEmpty()) {
+                    val autoBoundary = GeometryOperations.findClosedBoundaryAt(pt, doc.entities)
+                    if (autoBoundary != null) {
+                        val hatch = CadHatch(
+                            layerName = layer,
+                            boundary = autoBoundary,
+                            patternName = config.hatchPatternName,
+                            scale = config.hatchScale,
+                            angleDeg = config.hatchAngleDeg,
+                            solidFill = config.hatchSolidFill
+                        )
+                        return ToolStepOutcome(
+                            updatedDocument = doc.copy(entities = doc.entities + hatch, isDirty = true),
+                            nextSession = ToolSession(),
+                            promptMessage = "HATCH applied (${hatch.patternName}, ${autoBoundary.size} boundary pts)",
+                            shouldCommitHistory = true
+                        )
+                    }
+                }
+                val nextPts = pts + pt
+                ToolStepOutcome(
+                    nextSession = session.copy(collectedPoints = nextPts),
+                    promptMessage = "HATCH (${nextPts.size} boundary pts): Pick next vertex or tap Done (>=3 pts)"
+                )
+            }
+            DrawTool.BOUNDARY -> {
+                val found = GeometryOperations.findClosedBoundaryAt(pt, doc.entities)
+                    ?: return ToolStepOutcome(nextSession = session, promptMessage = "BOUNDARY: Tap inside an existing closed polyline or circle")
+                val poly = CadPolyline(layerName = layer, points = found, isClosed = true)
+                ToolStepOutcome(
+                    updatedDocument = doc.copy(entities = doc.entities + poly, isDirty = true),
+                    nextSession = ToolSession(),
+                    promptMessage = "BOUNDARY polyline created (${found.size} vertices)",
+                    shouldCommitHistory = true
+                )
+            }
+            DrawTool.BLOCK, DrawTool.INSERT -> {
+                ToolStepOutcome(
+                    nextSession = session,
+                    promptMessage = "${tool.commandName}: Use Blocks Manager panel or dialog to create/insert blocks"
                 )
             }
         }
@@ -733,6 +829,42 @@ object CadToolExecutor {
                     shouldCommitHistory = true
                 )
             }
+            ModifyTool.ALIGN -> {
+                if (selected.isEmpty()) return ToolStepOutcome(nextSession = session, promptMessage = "ALIGN: Select objects first")
+                val nextPts = pts + pt
+                when (nextPts.size) {
+                    1 -> ToolStepOutcome(nextSession = session.copy(collectedPoints = nextPts), promptMessage = "ALIGN: Specify 1st destination point")
+                    2 -> ToolStepOutcome(nextSession = session.copy(collectedPoints = nextPts), promptMessage = "ALIGN: Specify 2nd source point (or tap Done for move-align)")
+                    3 -> ToolStepOutcome(nextSession = session.copy(collectedPoints = nextPts), promptMessage = "ALIGN: Specify 2nd destination point")
+                    else -> {
+                        val alignedIds = selected.map { it.id }.toSet()
+                        val alignedMap = GeometryOperations.alignEntities(selected, nextPts[0], nextPts[1], nextPts[2], nextPts[3], scaleToMatch = false)
+                            .associateBy { it.id }
+                        val updated = doc.entities.map { if (it.id in alignedIds) alignedMap[it.id] ?: it else it }
+                        val synced = GeometryOperations.updateAssociativeDimensions(updated)
+                        ToolStepOutcome(
+                            updatedDocument = doc.copy(entities = synced, isDirty = true),
+                            nextSession = ToolSession(),
+                            promptMessage = "Aligned ${selected.size} object(s) by 2 reference pairs",
+                            shouldCommitHistory = true,
+                            resetToSelect = true
+                        )
+                    }
+                }
+            }
+            ModifyTool.LENGTHEN -> {
+                val hit = GeometryEngine.hitTest(pt, doc.entities, tol, doc.blocks, visibleLayers)
+                if (hit !is CadLine) return ToolStepOutcome(nextSession = session, promptMessage = "LENGTHEN (Δ=${fmt(config.lengthenDelta)}): Tap near end of a LINE entity")
+                if (hit.layerName in lockedLayers) return ToolStepOutcome(nextSession = session, promptMessage = "LENGTHEN: Layer is locked")
+                val lengthened = GeometryOperations.lengthenLine(hit, pt, config.lengthenDelta)
+                val updated = GeometryOperations.updateAssociativeDimensions(doc.entities.map { if (it.id == hit.id) lengthened else it })
+                ToolStepOutcome(
+                    updatedDocument = doc.copy(entities = updated, isDirty = true),
+                    nextSession = session,
+                    promptMessage = "Lengthened line to ${fmt(lengthened.start.distanceTo(lengthened.end))} ${doc.units.shortLabel}",
+                    shouldCommitHistory = true
+                )
+            }
             ModifyTool.ERASE, ModifyTool.DELETE -> {
                 val hit = GeometryEngine.hitTest(pt, doc.entities, tol, doc.blocks, visibleLayers)
                     ?: return ToolStepOutcome(nextSession = session, promptMessage = "ERASE: Tap entity to delete")
@@ -949,6 +1081,23 @@ object CadToolExecutor {
                     updatedDocument = doc.copy(entities = doc.entities + dim, isDirty = true),
                     nextSession = ToolSession(),
                     promptMessage = "${type.commandName} placed (associative)",
+                    shouldCommitHistory = true
+                )
+            }
+            DimensionType.ORDINATE -> if (pts.isEmpty()) {
+                ToolStepOutcome(nextSession = session.copy(collectedPoints = listOf(pt)), promptMessage = "DIMORDINATE: Specify leader endpoint")
+            } else {
+                val dim = CadDimension(
+                    layerName = "DIMENSIONS",
+                    dimType = DimensionType.ORDINATE,
+                    p1 = pts[0],
+                    p2 = pts[0],
+                    dimLinePoint = pt
+                )
+                ToolStepOutcome(
+                    updatedDocument = doc.copy(entities = doc.entities + dim, isDirty = true),
+                    nextSession = ToolSession(),
+                    promptMessage = "DIMORDINATE placed",
                     shouldCommitHistory = true
                 )
             }

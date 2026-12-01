@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "MOBILE CAD"
+rootProject.name = "CAD MASTER"
 
 include(":app", ":desktop")

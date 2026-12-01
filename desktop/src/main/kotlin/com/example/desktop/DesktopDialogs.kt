@@ -68,6 +68,7 @@ import javax.swing.JScrollPane
 import javax.swing.JSlider
 import javax.swing.JSpinner
 import javax.swing.JTabbedPane
+import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.ListCellRenderer
 import javax.swing.ListSelectionModel
@@ -145,7 +146,21 @@ data class PlaceTextInput(
     val height: Double,
     val rotationDeg: Double,
     val styleName: String,
-    val alignment: CadTextAlignment
+    val alignment: CadTextAlignment,
+    val isMultiline: Boolean = false
+)
+
+data class InsertBlockInput(
+    val blockName: String,
+    val scale: Double,
+    val rotationDeg: Double
+)
+
+data class HatchConfigInput(
+    val patternName: String,
+    val scale: Double,
+    val angleDeg: Double,
+    val solidFill: Boolean
 )
 
 object DesktopDialogs {
@@ -875,33 +890,120 @@ object DesktopDialogs {
         dlg.isVisible = true
     }
 
-    fun showPlaceTextDialog(owner: JFrame, doc: CadDocument): PlaceTextInput? {
+    fun showPlaceTextDialog(
+        owner: JFrame,
+        doc: CadDocument,
+        isMultilineDefault: Boolean = false
+    ): PlaceTextInput? {
         val defStyle = doc.textStyleByName(doc.currentTextStyleName)
-        val textField = DesktopTheme.textField("", 20)
+        val singleField = DesktopTheme.textField("", 22)
+        val multiArea = JTextArea(4, 24).apply {
+            background = DesktopTheme.BG_BASE
+            foreground = DesktopTheme.TEXT_PRIMARY
+            caretColor = DesktopTheme.ACCENT_CYAN
+            lineWrap = true
+            wrapStyleWord = true
+        }
         val heightField = DesktopTheme.textField(defStyle.height.toString(), 8)
         val rotField = DesktopTheme.textField("0", 8)
         val styleCombo = DesktopTheme.comboBox(doc.textStyles.map { it.name }.toTypedArray(), defStyle.name)
         val alignCombo = DesktopTheme.comboBox(CadTextAlignment.entries.toTypedArray(), defStyle.alignment)
+        val multiCb = DesktopTheme.checkBox("Multiline Text (MTEXT)", isMultilineDefault)
 
-        val panel = JPanel(GridLayout(0, 2, 8, 8)).apply {
+        val panel = JPanel(BorderLayout(8, 8)).apply {
             DesktopTheme.stylePanel(this)
             border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
-            add(DesktopTheme.label("Text Content:")); add(textField)
+        }
+        val fields = JPanel(GridLayout(0, 2, 8, 8)).apply {
+            DesktopTheme.stylePanel(this)
             add(DesktopTheme.label("Text Style:")); add(styleCombo)
             add(DesktopTheme.label("Height:")); add(heightField)
             add(DesktopTheme.label("Rotation (°):")); add(rotField)
             add(DesktopTheme.label("Alignment:")); add(alignCombo)
+            add(DesktopTheme.label("Mode:")); add(multiCb)
         }
-        val res = JOptionPane.showConfirmDialog(owner, panel, "Place CAD Text (TEXT)", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE)
+        val contentHolder = JPanel(BorderLayout(4, 4)).apply {
+            DesktopTheme.stylePanel(this)
+            add(DesktopTheme.label(if (isMultilineDefault) "Multiline Text Content (Enter = newline):" else "Text Content:"), BorderLayout.NORTH)
+            add(if (isMultilineDefault) JScrollPane(multiArea) else singleField, BorderLayout.CENTER)
+        }
+        panel.add(contentHolder, BorderLayout.NORTH)
+        panel.add(fields, BorderLayout.CENTER)
+
+        val title = if (isMultilineDefault) "Place Multiline Text (MTEXT)" else "Place CAD Text (TEXT)"
+        val res = JOptionPane.showConfirmDialog(owner, panel, title, JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE)
         if (res != JOptionPane.OK_OPTION) return null
-        val txt = textField.text.trim()
+        val txt = (if (isMultilineDefault) multiArea.text else singleField.text).trim()
         if (txt.isEmpty()) return null
         return PlaceTextInput(
             text = txt,
             height = heightField.text.toDoubleOrNull()?.coerceIn(0.2, 500.0) ?: defStyle.height,
             rotationDeg = rotField.text.toDoubleOrNull() ?: 0.0,
             styleName = styleCombo.selectedItem as? String ?: defStyle.name,
-            alignment = alignCombo.selectedItem as? CadTextAlignment ?: defStyle.alignment
+            alignment = alignCombo.selectedItem as? CadTextAlignment ?: defStyle.alignment,
+            isMultiline = multiCb.isSelected || '\n' in txt
+        )
+    }
+
+    fun showInsertBlockDialog(
+        owner: JFrame,
+        doc: CadDocument,
+        defaultBlockName: String,
+        defaultScale: Double,
+        defaultRotation: Double
+    ): InsertBlockInput? {
+        if (doc.blocks.isEmpty()) {
+            JOptionPane.showMessageDialog(owner, "No blocks are defined yet. Select entities and choose Block (B) first.", "Insert Block", JOptionPane.INFORMATION_MESSAGE)
+            return null
+        }
+        val names = doc.blocks.keys.sorted().toTypedArray()
+        val blkCombo = DesktopTheme.comboBox(names, defaultBlockName.takeIf { it in doc.blocks } ?: names.first())
+        val scaleField = DesktopTheme.textField(defaultScale.toString(), 8)
+        val rotField = DesktopTheme.textField(defaultRotation.toString(), 8)
+        val panel = JPanel(GridLayout(0, 2, 8, 8)).apply {
+            DesktopTheme.stylePanel(this)
+            border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
+            add(DesktopTheme.label("Block Name:")); add(blkCombo)
+            add(DesktopTheme.label("Uniform Scale:")); add(scaleField)
+            add(DesktopTheme.label("Rotation (°):")); add(rotField)
+        }
+        val res = JOptionPane.showConfirmDialog(owner, panel, "Insert Block (INSERT)", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE)
+        if (res != JOptionPane.OK_OPTION) return null
+        val chosen = blkCombo.selectedItem as? String ?: return null
+        return InsertBlockInput(
+            blockName = chosen,
+            scale = scaleField.text.toDoubleOrNull()?.coerceIn(0.01, 1000.0) ?: 1.0,
+            rotationDeg = rotField.text.toDoubleOrNull() ?: 0.0
+        )
+    }
+
+    fun showHatchConfigDialog(
+        owner: JFrame,
+        initialPattern: String,
+        initialScale: Double,
+        initialAngle: Double,
+        initialSolid: Boolean
+    ): HatchConfigInput? {
+        val patterns = arrayOf("ANSI31", "ANSI32", "ANSI37", "CROSS", "GRID", "BRICK", "EARTH", "SOLID")
+        val patCombo = DesktopTheme.comboBox(patterns, initialPattern).apply { isEditable = true }
+        val scaleField = DesktopTheme.textField(initialScale.toString(), 8)
+        val angleField = DesktopTheme.textField(initialAngle.toString(), 8)
+        val solidCb = DesktopTheme.checkBox("Solid Fill", initialSolid)
+        val panel = JPanel(GridLayout(0, 2, 8, 8)).apply {
+            DesktopTheme.stylePanel(this)
+            border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
+            add(DesktopTheme.label("Pattern Name:")); add(patCombo)
+            add(DesktopTheme.label("Pattern Scale:")); add(scaleField)
+            add(DesktopTheme.label("Pattern Angle (°):")); add(angleField)
+            add(DesktopTheme.label("Fill Mode:")); add(solidCb)
+        }
+        val res = JOptionPane.showConfirmDialog(owner, panel, "Hatch Pattern Settings (HATCH)", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE)
+        if (res != JOptionPane.OK_OPTION) return null
+        return HatchConfigInput(
+            patternName = (patCombo.selectedItem?.toString()?.trim()?.uppercase()?.ifEmpty { "ANSI31" }) ?: "ANSI31",
+            scale = scaleField.text.toDoubleOrNull()?.coerceIn(0.05, 100.0) ?: 1.0,
+            angleDeg = angleField.text.toDoubleOrNull() ?: 45.0,
+            solidFill = solidCb.isSelected
         )
     }
 
@@ -1399,6 +1501,7 @@ object DesktopDialogs {
         gc.gridy = 6; gc.gridx = 0; gc.gridwidth = 2; body.add(plotOnlyChk, gc)
         gc.gridy = 7; body.add(titleBlockChk, gc)
         gc.gridy = 8; body.add(gridChk, gc)
+        gc.gridy = 9; body.add(DesktopTheme.label("Tip: Select CADMASTER (.cadmaster) for 100% lossless round-trip archive.", muted = true), gc)
 
         val footer = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 8)).apply {
             DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)

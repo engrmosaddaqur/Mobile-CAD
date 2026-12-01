@@ -466,7 +466,8 @@ object DxfParser {
                     height = bag.d(40, 4.0).coerceAtLeast(0.5),
                     rotationDeg = bag.d(50, 0.0),
                     textStyleName = styleName,
-                    alignment = align
+                    alignment = align,
+                    isMultiline = type == "MTEXT"
                 )
             }
 
@@ -490,6 +491,7 @@ object DxfParser {
                     2, 5 -> DimensionType.ANGULAR
                     3 -> DimensionType.DIAMETER
                     4 -> DimensionType.RADIUS
+                    6 -> DimensionType.ORDINATE
                     else -> DimensionType.LINEAR
                 }
                 val defPt = Vec2(bag.d(10), bag.d(20))
@@ -503,6 +505,62 @@ object DxfParser {
                     p2 = p2,
                     dimLinePoint = defPt,
                     textOverride = override
+                )
+            }
+
+            "HATCH" -> {
+                val pts = ArrayList<Vec2>(8)
+                var pendingX: Double? = null
+                for (idx in 0 until bag.size) {
+                    val c = bag.codes[idx]
+                    if (c == 10) pendingX = bag.values[idx].trim().toDoubleOrNull()
+                    else if (c == 20 && pendingX != null) {
+                        val y = bag.values[idx].trim().toDoubleOrNull() ?: 0.0
+                        pts.add(Vec2(pendingX, y))
+                        pendingX = null
+                    }
+                }
+                if (pts.size < 3) return null
+                CadHatch(
+                    layerName = layer, colorArgb = colorArgb, lineType = lineType, lineWeightMm = lineWeight,
+                    boundary = pts,
+                    patternName = bag.s(2, "ANSI31").ifEmpty { "ANSI31" },
+                    scale = bag.d(41, 1.0).coerceAtLeast(0.1),
+                    angleDeg = bag.d(52, 45.0),
+                    solidFill = bag.i(70, 0) == 1
+                )
+            }
+
+            "MLINE" -> {
+                val pts = ArrayList<Vec2>(8)
+                var pendingX: Double? = null
+                for (idx in 0 until bag.size) {
+                    val c = bag.codes[idx]
+                    if (c == 11) pendingX = bag.values[idx].trim().toDoubleOrNull()
+                    else if (c == 21 && pendingX != null) {
+                        val y = bag.values[idx].trim().toDoubleOrNull() ?: 0.0
+                        pts.add(Vec2(pendingX, y))
+                        pendingX = null
+                    }
+                }
+                if (pts.size < 2) {
+                    pendingX = null
+                    for (idx in 0 until bag.size) {
+                        val c = bag.codes[idx]
+                        if (c == 10) pendingX = bag.values[idx].trim().toDoubleOrNull()
+                        else if (c == 20 && pendingX != null) {
+                            val y = bag.values[idx].trim().toDoubleOrNull() ?: 0.0
+                            pts.add(Vec2(pendingX, y))
+                            pendingX = null
+                        }
+                    }
+                }
+                if (pts.size < 2) return null
+                CadMultiline(
+                    layerName = layer, colorArgb = colorArgb, lineType = lineType, lineWeightMm = lineWeight,
+                    points = pts,
+                    width = bag.d(40, 10.0).coerceAtLeast(0.2),
+                    isClosed = (bag.i(71, 0) and 2) != 0
                 )
             }
 

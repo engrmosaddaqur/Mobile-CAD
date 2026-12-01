@@ -280,7 +280,7 @@ fun HomeScreen(
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    "2D VECTOR CAD ENGINE • OFFLINE DXF/DWG",
+                                    "CAD MASTER • .CADMASTER / DXF / DWG",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = CadCyan,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -805,7 +805,7 @@ private fun BrowseFilesDialog(
                 ) {
                     Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Import DXF / DWG from Device Storage")
+                    Text("Import .cadmaster / DXF / DWG from Storage")
                 }
                 val matches = drawings.filter {
                     initialQuery.isBlank() || it.name.contains(initialQuery, ignoreCase = true)

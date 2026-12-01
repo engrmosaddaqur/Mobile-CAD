@@ -1,6 +1,7 @@
 package com.example.cad.io
 
 enum class ExportFormat(val extension: String, val mimeType: String, val label: String) {
+    CADMASTER("cadmaster", "application/octet-stream", "CAD MASTER Native (.cadmaster)"),
     PDF("pdf", "application/pdf", "Vector PDF"),
     SVG("svg", "image/svg+xml", "Vector SVG"),
     PNG("png", "image/png", "PNG Image"),
@@ -12,6 +13,9 @@ enum class ExportFormat(val extension: String, val mimeType: String, val label: 
 enum class ExportPaperSize(val label: String, val shortName: String, val landscapeWidthPt: Double, val landscapeHeightPt: Double) {
     A4("A4 (297×210 mm)", "A4", 842.0, 595.0),
     A3("A3 (420×297 mm)", "A3", 1191.0, 842.0),
+    A2("A2 (594×420 mm)", "A2", 1684.0, 1191.0),
+    A1("A1 (841×594 mm)", "A1", 2384.0, 1684.0),
+    A0("A0 (1189×841 mm)", "A0", 3370.0, 2384.0),
     LETTER("US Letter (11×8.5 in)", "Letter", 792.0, 612.0)
 }
 
@@ -63,6 +67,7 @@ data class ExportConfig(
         if (orientation == ExportOrientation.LANDSCAPE) resolutionPreset.shortEdgePx else resolutionPreset.longEdgePx
 
     fun summaryDescription(): String = when (format) {
+        ExportFormat.CADMASTER -> "CAD MASTER Native Lossless Project (.cadmaster)"
         ExportFormat.PDF -> "${paperSize.shortName} ${orientation.label} • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.SVG -> "Vector SVG • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.PNG, ExportFormat.JPG -> "${effectiveRasterWidthPx()}×${effectiveRasterHeightPx()} px • ${backgroundMode.label} • ${colorMode.label}"

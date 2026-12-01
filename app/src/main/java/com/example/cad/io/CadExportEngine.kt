@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import com.example.cad.geometry.CadFormatter
 import com.example.cad.geometry.GeometryEngine
+import com.example.cad.geometry.GeometryOperations
 import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
@@ -26,6 +27,7 @@ object CadExportEngine {
 
     fun exportDocument(doc: CadDocument, outputStream: OutputStream, config: ExportConfig): String {
         when (config.format) {
+            ExportFormat.CADMASTER -> CadMasterCodec.write(doc, outputStream)
             ExportFormat.DXF -> DxfWriter.write(doc, outputStream)
             ExportFormat.DWG -> {
                 val ok = DwgEngine.writeDwg(doc, outputStream)
@@ -274,7 +276,7 @@ object CadExportEngine {
             textPaint.textSize = max(14f, boxH * 0.28f)
             canvas.drawText("${doc.name} | ${doc.activeLayout.name}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.54f, textPaint)
             textPaint.textSize = max(11f, boxH * 0.21f)
-            canvas.drawText("MOBILE CAD | Units: ${doc.units.shortLabel} | Entities: ${plotEntities.size}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.20f, textPaint)
+            canvas.drawText("CAD MASTER | Units: ${doc.units.shortLabel} | Entities: ${plotEntities.size}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.20f, textPaint)
         }
     }
 
@@ -365,6 +367,44 @@ object CadExportEngine {
                 textPaint.textSize = max(10f, (doc.dimensionStyle.textHeight * scale).toFloat().coerceAtMost(24f))
                 canvas.drawText(label, toX(entity.dimLinePoint.x), toY(entity.dimLinePoint.y) - 4f, textPaint)
                 paint.color = origColor
+            }
+            is CadHatch -> if (entity.boundary.size >= 3) {
+                val path = Path().apply {
+                    moveTo(toX(entity.boundary[0].x), toY(entity.boundary[0].y))
+                    for (i in 1 until entity.boundary.size) lineTo(toX(entity.boundary[i].x), toY(entity.boundary[i].y))
+                    close()
+                }
+                if (entity.solidFill) {
+                    val fillPaint = Paint(paint).apply {
+                        style = Paint.Style.FILL
+                        alpha = 85
+                    }
+                    canvas.drawPath(path, fillPaint)
+                } else {
+                    val hatchPaint = Paint(paint).apply {
+                        strokeWidth = max(1f, paint.strokeWidth * 0.65f)
+                    }
+                    for ((a, b) in GeometryOperations.generateHatchLines(entity)) {
+                        canvas.drawLine(toX(a.x), toY(a.y), toX(b.x), toY(b.y), hatchPaint)
+                    }
+                }
+                canvas.drawPath(path, paint)
+            }
+            is CadMultiline -> if (entity.points.size >= 2) {
+                val (left, right) = GeometryOperations.multilineOffsetPolygons(entity)
+                for (chain in listOf(left, right)) {
+                    if (chain.size < 2) continue
+                    val path = Path().apply {
+                        moveTo(toX(chain[0].x), toY(chain[0].y))
+                        for (i in 1 until chain.size) lineTo(toX(chain[i].x), toY(chain[i].y))
+                        if (entity.isClosed) close()
+                    }
+                    canvas.drawPath(path, paint)
+                }
+                if (!entity.isClosed && left.isNotEmpty() && right.isNotEmpty()) {
+                    canvas.drawLine(toX(left.first().x), toY(left.first().y), toX(right.first().x), toY(right.first().y), paint)
+                    canvas.drawLine(toX(left.last().x), toY(left.last().y), toX(right.last().x), toY(right.last().y), paint)
+                }
             }
             is CadRay, is CadXLine -> {
                 val segs = GeometryEngine.entityToSegments(entity, doc.blocks)

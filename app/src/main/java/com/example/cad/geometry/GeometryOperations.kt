@@ -36,6 +36,8 @@ object GeometryOperations {
                 p3 = entity.p3?.plus(delta),
                 dimLinePoint = entity.dimLinePoint + delta
             )
+            is CadHatch -> entity.copy(id = eid, boundary = entity.boundary.map { it + delta })
+            is CadMultiline -> entity.copy(id = eid, points = entity.points.map { it + delta })
         }
     }
 
@@ -90,6 +92,15 @@ object GeometryOperations {
                 p3 = entity.p3?.rotateAround(pivot, rad),
                 dimLinePoint = entity.dimLinePoint.rotateAround(pivot, rad)
             )
+            is CadHatch -> entity.copy(
+                id = eid,
+                boundary = entity.boundary.map { it.rotateAround(pivot, rad) },
+                angleDeg = (entity.angleDeg + angleDeg) % 360.0
+            )
+            is CadMultiline -> entity.copy(
+                id = eid,
+                points = entity.points.map { it.rotateAround(pivot, rad) }
+            )
         }
     }
 
@@ -123,6 +134,16 @@ object GeometryOperations {
                 p2 = entity.p2.scaleAround(base, f),
                 p3 = entity.p3?.scaleAround(base, f),
                 dimLinePoint = entity.dimLinePoint.scaleAround(base, f)
+            )
+            is CadHatch -> entity.copy(
+                id = eid,
+                boundary = entity.boundary.map { it.scaleAround(base, f) },
+                scale = entity.scale * f
+            )
+            is CadMultiline -> entity.copy(
+                id = eid,
+                points = entity.points.map { it.scaleAround(base, f) },
+                width = entity.width * f
             )
         }
     }
@@ -171,6 +192,8 @@ object GeometryOperations {
                 p3 = entity.p3?.mirrorAcross(a, b),
                 dimLinePoint = entity.dimLinePoint.mirrorAcross(a, b)
             )
+            is CadHatch -> entity.copy(id = eid, boundary = entity.boundary.map { it.mirrorAcross(a, b) })
+            is CadMultiline -> entity.copy(id = eid, points = entity.points.map { it.mirrorAcross(a, b) })
         }
     }
 
@@ -256,6 +279,12 @@ object GeometryOperations {
             )
             is CadSpline -> entity.copy(
                 controlPoints = entity.controlPoints.map { p -> if (window.containsPoint(p)) p + delta else p }
+            )
+            is CadHatch -> entity.copy(
+                boundary = entity.boundary.map { p -> if (window.containsPoint(p)) p + delta else p }
+            )
+            is CadMultiline -> entity.copy(
+                points = entity.points.map { p -> if (window.containsPoint(p)) p + delta else p }
             )
             else -> {
                 val b = GeometryEngine.boundsOf(entity)
@@ -450,6 +479,23 @@ object GeometryOperations {
                     CadLine(layerName = entity.layerName, colorArgb = entity.colorArgb, start = entity.p2, end = entity.dimLinePoint)
                 )
             }
+            is CadMultiline -> {
+                val (left, right) = multilineOffsetPolygons(entity)
+                val out = mutableListOf<CadEntity>()
+                for (pts in listOf(left, right)) {
+                    if (pts.size < 2) continue
+                    val count = if (entity.isClosed) pts.size else pts.size - 1
+                    for (i in 0 until count) {
+                        out.add(CadLine(layerName = entity.layerName, colorArgb = entity.colorArgb, lineType = entity.lineType, lineWeightMm = entity.lineWeightMm, start = pts[i], end = pts[(i + 1) % pts.size]))
+                    }
+                }
+                if (out.isEmpty()) listOf(entity) else out
+            }
+            is CadHatch -> {
+                val lines = generateHatchLines(entity)
+                if (lines.isEmpty()) listOf(CadPolyline(layerName = entity.layerName, colorArgb = entity.colorArgb, points = entity.boundary, isClosed = true))
+                else lines.map { (a, b) -> CadLine(layerName = entity.layerName, colorArgb = entity.colorArgb, start = a, end = b) }
+            }
             else -> listOf(entity)
         }
     }
@@ -586,6 +632,8 @@ object GeometryOperations {
             is CadText -> listOf(entity.position)
             is CadBlockReference -> listOf(entity.insertionPoint)
             is CadDimension -> listOfNotNull(entity.p1, entity.p2, entity.dimLinePoint, entity.p3)
+            is CadHatch -> entity.boundary
+            is CadMultiline -> entity.points
         }
     }
 
@@ -638,6 +686,18 @@ object GeometryOperations {
                 3 -> entity.copy(p3 = newPos)
                 else -> entity
             }
+            is CadHatch -> {
+                if (gripIndex !in entity.boundary.indices) return entity
+                val pts = entity.boundary.toMutableList()
+                pts[gripIndex] = newPos
+                entity.copy(boundary = pts)
+            }
+            is CadMultiline -> {
+                if (gripIndex !in entity.points.indices) return entity
+                val pts = entity.points.toMutableList()
+                pts[gripIndex] = newPos
+                entity.copy(points = pts)
+            }
         }
     }
 
@@ -666,6 +726,183 @@ object GeometryOperations {
                     else -> entity
                 }
             } else entity
+        }
+    }
+
+    fun multilineOffsetPolygons(ml: CadMultiline): Pair<List<Vec2>, List<Vec2>> {
+        val pts = ml.points
+        if (pts.size < 2) return pts to pts
+        val half = ml.width * 0.5
+        val nCount = pts.size
+        val segCount = if (ml.isClosed) nCount else nCount - 1
+
+        fun buildSide(sign: Double): List<Vec2> {
+            val offsetSegs = (0 until segCount).map { i ->
+                val a = pts[i]
+                val b = pts[(i + 1) % nCount]
+                val n = (b - a).normalized().perpendicular() * (half * sign)
+                (a + n) to (b + n)
+            }
+            val out = mutableListOf<Vec2>()
+            if (!ml.isClosed) {
+                out.add(offsetSegs.first().first)
+                for (i in 0 until offsetSegs.size - 1) {
+                    val l1 = offsetSegs[i]
+                    val l2 = offsetSegs[i + 1]
+                    out.add(GeometryEngine.lineIntersection(l1.first, l1.second, l2.first, l2.second) ?: l1.second)
+                }
+                out.add(offsetSegs.last().second)
+            } else {
+                for (i in offsetSegs.indices) {
+                    val prev = offsetSegs[(i - 1 + offsetSegs.size) % offsetSegs.size]
+                    val curr = offsetSegs[i]
+                    out.add(GeometryEngine.lineIntersection(prev.first, prev.second, curr.first, curr.second) ?: curr.first)
+                }
+            }
+            return out
+        }
+        return buildSide(1.0) to buildSide(-1.0)
+    }
+
+    fun generateHatchLines(hatch: CadHatch, maxLines: Int = 240): List<Pair<Vec2, Vec2>> {
+        if (hatch.solidFill || hatch.boundary.size < 3) return emptyList()
+        val poly = hatch.boundary
+        val bounds = Bounds2D.fromPoints(poly)
+        val diag = kotlin.math.hypot(bounds.width, bounds.height).coerceAtLeast(1.0)
+        val spacing = (max(bounds.width, bounds.height) * 0.045 * hatch.scale).coerceIn(0.8, 120.0)
+
+        fun scanAtAngle(angleDeg: Double, step: Double, dashed: Boolean): List<Pair<Vec2, Vec2>> {
+            val rad = Math.toRadians(angleDeg)
+            val dir = Vec2(cos(rad), sin(rad))
+            val normal = Vec2(-dir.y, dir.x)
+            val center = bounds.center
+            val out = mutableListOf<Pair<Vec2, Vec2>>()
+            var offset = -diag * 0.75
+            var guard = 0
+            while (offset <= diag * 0.75 && guard < 180) {
+                val origin = center + normal * offset
+                val xs = mutableListOf<Double>()
+                for (i in poly.indices) {
+                    val a = poly[i]
+                    val b = poly[(i + 1) % poly.size]
+                    val ay = (a - origin).dot(normal)
+                    val by = (b - origin).dot(normal)
+                    if ((ay <= 0.0 && by > 0.0) || (by <= 0.0 && ay > 0.0)) {
+                        val t = -ay / (by - ay)
+                        val hitPt = a + (b - a) * t
+                        xs.add((hitPt - origin).dot(dir))
+                    }
+                }
+                xs.sort()
+                var k = 0
+                while (k + 1 < xs.size) {
+                    val pA = origin + dir * xs[k]
+                    val pB = origin + dir * xs[k + 1]
+                    if (pA.distanceTo(pB) > 1e-3) {
+                        if (!dashed) {
+                            out.add(pA to pB)
+                        } else {
+                            val total = pA.distanceTo(pB)
+                            val dashLen = step * 1.4
+                            val gapLen = step * 0.9
+                            var pos = 0.0
+                            while (pos < total) {
+                                val segEnd = min(total, pos + dashLen)
+                                out.add((pA + dir * pos) to (pA + dir * segEnd))
+                                pos += dashLen + gapLen
+                            }
+                        }
+                    }
+                    k += 2
+                }
+                offset += step
+                guard++
+            }
+            return out
+        }
+
+        val upper = hatch.patternName.uppercase()
+        return when {
+            upper.contains("CROSS") || upper.contains("NET") || upper == "ANSI37" -> {
+                scanAtAngle(hatch.angleDeg, spacing, false) + scanAtAngle(hatch.angleDeg + 90.0, spacing, false)
+            }
+            upper == "ANSI32" || upper == "STEEL" -> {
+                scanAtAngle(hatch.angleDeg, spacing * 1.35, false) +
+                    scanAtAngle(hatch.angleDeg, spacing * 1.35, false).map { (a, b) ->
+                        val n = (b - a).normalized().perpendicular() * (spacing * 0.28)
+                        (a + n) to (b + n)
+                    }
+            }
+            upper == "EARTH" || upper == "GRAVEL" -> {
+                scanAtAngle(hatch.angleDeg, spacing, true) + scanAtAngle(hatch.angleDeg + 60.0, spacing * 1.2, true)
+            }
+            else -> scanAtAngle(hatch.angleDeg, spacing, false)
+        }.let { lines ->
+            val limit = maxLines.coerceAtLeast(1)
+            if (lines.size > limit) lines.take(limit) else lines
+        }
+    }
+
+    fun findClosedBoundaryAt(point: Vec2, entities: List<CadEntity>): List<Vec2>? {
+        val candidates = mutableListOf<Pair<Double, List<Vec2>>>()
+        for (e in entities) {
+            when (e) {
+                is CadPolyline -> if (e.isClosed && e.points.size >= 3 && GeometryEngine.pointInPolygon(point, e.points)) {
+                    val (area, _) = GeometryEngine.polygonAreaAndPerimeter(e.points, closed = true)
+                    candidates.add(area to e.points)
+                }
+                is CadCircle -> if (point.distanceTo(e.center) <= e.radius) {
+                    val pts = (0 until 32).map { i ->
+                        val a = 2.0 * PI * i / 32.0
+                        Vec2(e.center.x + e.radius * cos(a), e.center.y + e.radius * sin(a))
+                    }
+                    candidates.add((PI * e.radius * e.radius) to pts)
+                }
+                else -> Unit
+            }
+        }
+        return candidates.minByOrNull { it.first }?.second
+    }
+
+    fun lengthenLine(line: CadLine, clickPt: Vec2, delta: Double): CadLine {
+        val extendEnd = clickPt.distanceTo(line.end) <= clickPt.distanceTo(line.start)
+        val ab = line.end - line.start
+        val len = ab.length()
+        if (len < 1e-6) return line
+        val dir = ab / len
+        return if (extendEnd) {
+            val nextLen = max(0.5, len + delta)
+            line.copy(end = line.start + dir * nextLen)
+        } else {
+            val nextLen = max(0.5, len + delta)
+            line.copy(start = line.end - dir * nextLen)
+        }
+    }
+
+    fun alignEntities(
+        entities: List<CadEntity>,
+        s1: Vec2,
+        d1: Vec2,
+        s2: Vec2? = null,
+        d2: Vec2? = null,
+        scaleToMatch: Boolean = false
+    ): List<CadEntity> {
+        if (s2 == null || d2 == null || s1.distanceTo(s2) < 1e-6 || d1.distanceTo(d2) < 1e-6) {
+            val delta = d1 - s1
+            return entities.map { translate(it, delta, newId = false) }
+        }
+        val delta = d1 - s1
+        val angS = (s2 - s1).angleDeg()
+        val angD = (d2 - d1).angleDeg()
+        val rotDeg = angD - angS
+        val scaleF = if (scaleToMatch) (d1.distanceTo(d2) / s1.distanceTo(s2)).coerceIn(0.01, 100.0) else 1.0
+        return entities.map { e ->
+            var cur = translate(e, delta, newId = false)
+            cur = rotate(cur, d1, rotDeg, newId = false)
+            if (scaleToMatch && abs(scaleF - 1.0) > 1e-5) {
+                cur = scale(cur, d1, scaleF, newId = false)
+            }
+            cur
         }
     }
 }

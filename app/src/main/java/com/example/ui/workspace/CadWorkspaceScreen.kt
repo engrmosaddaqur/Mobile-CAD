@@ -3,7 +3,6 @@ package com.example.ui.workspace
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +17,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -48,13 +49,19 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
@@ -62,6 +69,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SquareFoot
@@ -70,6 +78,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -108,7 +117,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -125,14 +133,16 @@ import com.example.cad.engine.ActiveTool
 import com.example.cad.engine.CadWorkspaceUiState
 import com.example.cad.engine.CadWorkspaceViewModel
 import com.example.cad.engine.CommandProcessor
+import com.example.cad.engine.DrawTool
+import com.example.cad.engine.ModifyTool
 import com.example.cad.engine.WorkspacePanelTab
 import com.example.cad.geometry.GeometryEngine
-import com.example.cad.model.CanvasBackgroundTheme
-import com.example.cad.render.CadCanvasRenderer.renderScene
-import com.example.cad.render.PreviewGeometry
-import com.example.cad.render.ViewportState
 import com.example.cad.io.ExportConfig
 import com.example.cad.io.ExportFormat
+import com.example.cad.model.CanvasBackgroundTheme
+import com.example.cad.model.DimensionType
+import com.example.cad.render.CadCanvasRenderer.renderScene
+import com.example.cad.render.PreviewGeometry
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCoral
 import com.example.ui.theme.CadCyan
@@ -160,6 +170,13 @@ fun CadWorkspaceScreen(
     var showRenameDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showCustomizeDialog by remember { mutableStateOf(false) }
+    var showBlockManagerDialog by remember { mutableStateOf(false) }
+    var showInsertBlockDialog by remember { mutableStateOf(false) }
+    var showDesignPropertiesDialog by remember { mutableStateOf(false) }
+    var showDrawingExplorerDialog by remember { mutableStateOf(false) }
+    var classicTabletMode by remember { mutableStateOf(true) }
+    var showTabletLeftRails by remember { mutableStateOf(true) }
+    var showTabletDimRail by remember { mutableStateOf(true) }
     var cliFieldFocused by remember { mutableStateOf(false) }
     var pendingExportConfig by remember { mutableStateOf<ExportConfig?>(null) }
     var lastExportConfig by remember { mutableStateOf(ExportConfig()) }
@@ -197,6 +214,10 @@ fun CadWorkspaceScreen(
             "UNITS" -> { showUnitsDialog = true; viewModel.consumePendingDialog() }
             "DSETTINGS" -> { showDraftingSettingsDialog = true; viewModel.consumePendingDialog() }
             "CUSTOMIZE" -> { showCustomizeDialog = true; viewModel.consumePendingDialog() }
+            "BLOCKS" -> { showBlockManagerDialog = true; viewModel.consumePendingDialog() }
+            "INSERT_BLOCK" -> { showInsertBlockDialog = true; viewModel.consumePendingDialog() }
+            "DESIGNPROPS" -> { showDesignPropertiesDialog = true; viewModel.consumePendingDialog() }
+            "EXPLORER" -> { showDrawingExplorerDialog = true; viewModel.consumePendingDialog() }
             else -> Unit
         }
     }
@@ -226,11 +247,10 @@ fun CadWorkspaceScreen(
         }
     }
 
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-
     val anyDialogOpen = showExportDialog || showSaveAsDialog || showDimSettingsDialog ||
         showDraftingSettingsDialog || showTextStyleDialog || showFullLayerManager ||
         showUnitsDialog || showRenameDialog || showHistoryDialog || showCustomizeDialog ||
+        showBlockManagerDialog || showInsertBlockDialog || showDesignPropertiesDialog || showDrawingExplorerDialog ||
         state.pendingTextInsertAt != null || state.showCanvasContextMenu || state.errorDialogPair != null
 
     Scaffold(
@@ -367,20 +387,54 @@ fun CadWorkspaceScreen(
                                 onClick = { showMoreMenu = false; showSaveAsDialog = true }
                             )
                             DropdownMenuItem(
-                                text = { Text("Import DXF / DWG...") },
+                                text = { Text("Import .cadmaster / DXF / DWG...") },
                                 leadingIcon = { Icon(Icons.Default.UploadFile, null) },
                                 onClick = { showMoreMenu = false; importLauncher.launch(arrayOf("*/*")) }
                             )
                             DropdownMenuItem(
-                                text = { Text("Export (DXF / PDF / SVG / PNG / JPG)...") },
+                                text = { Text("Export (.cadmaster / DXF / PDF / SVG / PNG / JPG)...") },
                                 leadingIcon = { Icon(Icons.Default.FileDownload, null) },
                                 onClick = { showMoreMenu = false; showExportDialog = true }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Cut Selection") },
+                                leadingIcon = { Icon(Icons.Default.ContentCut, null) },
+                                enabled = state.selectedEntities.isNotEmpty(),
+                                onClick = { showMoreMenu = false; viewModel.cutSelection() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Copy Selection") },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                enabled = state.selectedEntities.isNotEmpty(),
+                                onClick = { showMoreMenu = false; viewModel.copySelection() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Paste (${state.clipboardEntities.size})") },
+                                leadingIcon = { Icon(Icons.Default.ContentPaste, null) },
+                                enabled = state.clipboardEntities.isNotEmpty(),
+                                onClick = { showMoreMenu = false; viewModel.pasteSelection() }
                             )
                             HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Layer Properties Manager...") },
                                 leadingIcon = { Icon(Icons.Default.Layers, null) },
                                 onClick = { showMoreMenu = false; showFullLayerManager = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Blocks Manager (BLOCK / INSERT)...") },
+                                leadingIcon = { Icon(Icons.Default.Widgets, null) },
+                                onClick = { showMoreMenu = false; showBlockManagerDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Design Properties (Title Block)...") },
+                                leadingIcon = { Icon(Icons.Default.Info, null) },
+                                onClick = { showMoreMenu = false; showDesignPropertiesDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Drawing Explorer (${state.document.entities.size})...") },
+                                leadingIcon = { Icon(Icons.Default.Search, null) },
+                                onClick = { showMoreMenu = false; showDrawingExplorerDialog = true }
                             )
                             DropdownMenuItem(
                                 text = { Text("Drafting Settings (OSNAP / Grid)...") },
@@ -419,6 +473,11 @@ fun CadWorkspaceScreen(
                                 onClick = { showMoreMenu = false; showHistoryDialog = true }
                             )
                             HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(if (classicTabletMode) "Tablet Classic Rails: ON" else "Tablet Classic Rails: OFF") },
+                                leadingIcon = { Icon(Icons.Default.Tune, null) },
+                                onClick = { showMoreMenu = false; classicTabletMode = !classicTabletMode }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Customize Tools, Shortcuts & GPU (CUI)...") },
                                 leadingIcon = { Icon(Icons.Default.Build, null) },
@@ -524,119 +583,247 @@ fun CadWorkspaceScreen(
                         }
                     }
                 }
-            } else if (isLandscape) {
-                Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        CadCanvasView(
-                            state = state,
-                            canvasTheme = prefs.canvasTheme,
-                            showCrosshairCoords = prefs.showCrosshairCoords,
-                            hardwareConfig = state.customization.hardwareAccel,
-                            touchConfig = state.customization.touchGestures,
-                            isFullScreen = false,
-                            onToggleFullScreen = viewModel::toggleFullScreen,
-                            onViewportSizeChanged = viewModel::onViewportSizeChanged,
-                            onPinchOrPan = viewModel::onPinchOrPan,
-                            onPanFlingDelta = viewModel::panRawDelta,
-                            onMouseWheelZoom = viewModel::onMouseWheelZoom,
-                            onPointerHover = viewModel::onPointerHover,
-                            onTap = viewModel::onCanvasTap,
-                            onDoubleTap = viewModel::handleDoubleTap,
-                            onLongPress = viewModel::handleLongPress,
-                            onTwoFingerTap = viewModel::handleTwoFingerTap,
-                            onThreeFingerTap = viewModel::handleThreeFingerTap,
-                            onSingleDragStart = viewModel::onSingleFingerDragStart,
-                            onSingleDrag = viewModel::onSingleFingerDrag,
-                            onSingleDragEnd = viewModel::onSingleFingerDragEnd,
-                            onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
-                            onToggleSnapLock = viewModel::toggleLockCurrentSnap,
-                            onCycleSnapCandidate = viewModel::cycleSnapCandidate,
-                            onZoomIn = viewModel::zoomInStep,
-                            onZoomOut = viewModel::zoomOutStep,
-                            onZoomExtents = viewModel::zoomExtents,
-                            onZoomAll = viewModel::zoomAll,
-                            onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
-                            onZoomPrevious = viewModel::zoomPrevious,
-                            onTogglePanTool = {
-                                val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
-                                viewModel.selectTool(next)
-                            },
-                            onClearMeasurement = viewModel::clearMeasurement
-                        )
-                    }
-                    // Side tool strip in landscape for spacious drafting
-                    if (state.activePanelTab != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier
-                                .width(270.dp)
-                                .fillMaxHeight()
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            ActivePanelHost(
-                                state = state,
-                                viewModel = viewModel,
-                                onOpenDimSettings = { showDimSettingsDialog = true },
-                                onOpenTextStyles = { showTextStyleDialog = true },
-                                onOpenFullLayerManager = { showFullLayerManager = true }
-                            )
-                        }
-                    }
-                }
             } else {
-                // Portrait: Maximize canvas, expandable bottom panel
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    CadCanvasView(
-                        state = state,
-                        canvasTheme = prefs.canvasTheme,
-                        showCrosshairCoords = prefs.showCrosshairCoords,
-                        hardwareConfig = state.customization.hardwareAccel,
-                        touchConfig = state.customization.touchGestures,
-                        isFullScreen = false,
-                        onToggleFullScreen = viewModel::toggleFullScreen,
-                        onViewportSizeChanged = viewModel::onViewportSizeChanged,
-                        onPinchOrPan = viewModel::onPinchOrPan,
-                        onPanFlingDelta = viewModel::panRawDelta,
-                        onMouseWheelZoom = viewModel::onMouseWheelZoom,
-                        onPointerHover = viewModel::onPointerHover,
-                        onTap = viewModel::onCanvasTap,
-                        onDoubleTap = viewModel::handleDoubleTap,
-                        onLongPress = viewModel::handleLongPress,
-                        onTwoFingerTap = viewModel::handleTwoFingerTap,
-                        onThreeFingerTap = viewModel::handleThreeFingerTap,
-                        onSingleDragStart = viewModel::onSingleFingerDragStart,
-                        onSingleDrag = viewModel::onSingleFingerDrag,
-                        onSingleDragEnd = viewModel::onSingleFingerDragEnd,
-                        onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
-                        onToggleSnapLock = viewModel::toggleLockCurrentSnap,
-                        onCycleSnapCandidate = viewModel::cycleSnapCandidate,
-                        onZoomIn = viewModel::zoomInStep,
-                        onZoomOut = viewModel::zoomOutStep,
-                        onZoomExtents = viewModel::zoomExtents,
-                        onZoomAll = viewModel::zoomAll,
-                        onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
-                        onZoomPrevious = viewModel::zoomPrevious,
-                        onTogglePanTool = {
-                            val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
-                            viewModel.selectTool(next)
-                        },
-                        onClearMeasurement = viewModel::clearMeasurement
-                    )
-                }
+                BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val isTabletWorkspace = maxWidth >= 600.dp
+                    val isPhoneLandscape = maxWidth < 600.dp && maxWidth > maxHeight
 
-                AnimatedVisibility(visible = state.activePanelTab != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        ActivePanelHost(
-                            state = state,
-                            viewModel = viewModel,
-                            onOpenDimSettings = { showDimSettingsDialog = true },
-                            onOpenTextStyles = { showTextStyleDialog = true },
-                            onOpenFullLayerManager = { showFullLayerManager = true }
-                        )
+                    when {
+                        isTabletWorkspace && classicTabletMode -> {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                // Left AutoCAD Classic Side-by-Side DRAW & MODIFY Vertical Rails
+                                if (showTabletLeftRails) {
+                                    TabletVerticalDrawModifyRails(
+                                        activeTool = state.activeTool,
+                                        onSelectTool = viewModel::selectTool,
+                                        onCollapse = { showTabletLeftRails = false }
+                                    )
+                                } else {
+                                    TabletCollapsedRailHandle(
+                                        label = "DRAW",
+                                        icon = Icons.Default.ChevronRight,
+                                        onClick = { showTabletLeftRails = true }
+                                    )
+                                }
+
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    CadCanvasView(
+                                        state = state,
+                                        canvasTheme = prefs.canvasTheme,
+                                        showCrosshairCoords = prefs.showCrosshairCoords,
+                                        hardwareConfig = state.customization.hardwareAccel,
+                                        touchConfig = state.customization.touchGestures,
+                                        isFullScreen = false,
+                                        onToggleFullScreen = viewModel::toggleFullScreen,
+                                        onViewportSizeChanged = viewModel::onViewportSizeChanged,
+                                        onPinchOrPan = viewModel::onPinchOrPan,
+                                        onPanFlingDelta = viewModel::panRawDelta,
+                                        onMouseWheelZoom = viewModel::onMouseWheelZoom,
+                                        onPointerHover = viewModel::onPointerHover,
+                                        onTap = viewModel::onCanvasTap,
+                                        onDoubleTap = viewModel::handleDoubleTap,
+                                        onLongPress = viewModel::handleLongPress,
+                                        onTwoFingerTap = viewModel::handleTwoFingerTap,
+                                        onThreeFingerTap = viewModel::handleThreeFingerTap,
+                                        onSingleDragStart = viewModel::onSingleFingerDragStart,
+                                        onSingleDrag = viewModel::onSingleFingerDrag,
+                                        onSingleDragEnd = viewModel::onSingleFingerDragEnd,
+                                        onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
+                                        onToggleSnapLock = viewModel::toggleLockCurrentSnap,
+                                        onCycleSnapCandidate = viewModel::cycleSnapCandidate,
+                                        onZoomIn = viewModel::zoomInStep,
+                                        onZoomOut = viewModel::zoomOutStep,
+                                        onZoomExtents = viewModel::zoomExtents,
+                                        onZoomAll = viewModel::zoomAll,
+                                        onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
+                                        onZoomPrevious = viewModel::zoomPrevious,
+                                        onTogglePanTool = {
+                                            val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
+                                            viewModel.selectTool(next)
+                                        },
+                                        onClearMeasurement = viewModel::clearMeasurement
+                                    )
+                                }
+
+                                // Right AutoCAD Classic Vertical DIMENSION Rail
+                                if (showTabletDimRail) {
+                                    TabletVerticalDimensionRail(
+                                        activeTool = state.activeTool,
+                                        onSelectDimension = { viewModel.selectTool(ActiveTool.Dimension(it)) },
+                                        onOpenDimSettings = { showDimSettingsDialog = true },
+                                        onCollapse = { showTabletDimRail = false }
+                                    )
+                                } else {
+                                    TabletCollapsedRailHandle(
+                                        label = "DIM",
+                                        icon = Icons.Default.ChevronLeft,
+                                        onClick = { showTabletDimRail = true }
+                                    )
+                                }
+
+                                // Right Dockable Panel (Layers / Properties / Blocks / Measure / Design / Explorer)
+                                if (state.activePanelTab != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .width(276.dp)
+                                            .fillMaxHeight()
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        Column(modifier = Modifier.fillMaxSize()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { showDesignPropertiesDialog = true },
+                                                    modifier = Modifier.weight(1f).height(34.dp)
+                                                ) {
+                                                    Text("Design", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { showDrawingExplorerDialog = true },
+                                                    modifier = Modifier.weight(1f).height(34.dp)
+                                                ) {
+                                                    Text("Explorer", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                            HorizontalDivider()
+                                            ActivePanelHost(
+                                                state = state,
+                                                viewModel = viewModel,
+                                                onOpenDimSettings = { showDimSettingsDialog = true },
+                                                onOpenTextStyles = { showTextStyleDialog = true },
+                                                onOpenFullLayerManager = { showFullLayerManager = true },
+                                                onOpenBlockManager = { showBlockManagerDialog = true }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        isPhoneLandscape || isTabletWorkspace -> {
+                            Row(modifier = Modifier.fillMaxSize()) {
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    CadCanvasView(
+                                        state = state,
+                                        canvasTheme = prefs.canvasTheme,
+                                        showCrosshairCoords = prefs.showCrosshairCoords,
+                                        hardwareConfig = state.customization.hardwareAccel,
+                                        touchConfig = state.customization.touchGestures,
+                                        isFullScreen = false,
+                                        onToggleFullScreen = viewModel::toggleFullScreen,
+                                        onViewportSizeChanged = viewModel::onViewportSizeChanged,
+                                        onPinchOrPan = viewModel::onPinchOrPan,
+                                        onPanFlingDelta = viewModel::panRawDelta,
+                                        onMouseWheelZoom = viewModel::onMouseWheelZoom,
+                                        onPointerHover = viewModel::onPointerHover,
+                                        onTap = viewModel::onCanvasTap,
+                                        onDoubleTap = viewModel::handleDoubleTap,
+                                        onLongPress = viewModel::handleLongPress,
+                                        onTwoFingerTap = viewModel::handleTwoFingerTap,
+                                        onThreeFingerTap = viewModel::handleThreeFingerTap,
+                                        onSingleDragStart = viewModel::onSingleFingerDragStart,
+                                        onSingleDrag = viewModel::onSingleFingerDrag,
+                                        onSingleDragEnd = viewModel::onSingleFingerDragEnd,
+                                        onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
+                                        onToggleSnapLock = viewModel::toggleLockCurrentSnap,
+                                        onCycleSnapCandidate = viewModel::cycleSnapCandidate,
+                                        onZoomIn = viewModel::zoomInStep,
+                                        onZoomOut = viewModel::zoomOutStep,
+                                        onZoomExtents = viewModel::zoomExtents,
+                                        onZoomAll = viewModel::zoomAll,
+                                        onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
+                                        onZoomPrevious = viewModel::zoomPrevious,
+                                        onTogglePanTool = {
+                                            val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
+                                            viewModel.selectTool(next)
+                                        },
+                                        onClearMeasurement = viewModel::clearMeasurement
+                                    )
+                                }
+                                if (state.activePanelTab != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .width(265.dp)
+                                            .fillMaxHeight()
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        ActivePanelHost(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenDimSettings = { showDimSettingsDialog = true },
+                                            onOpenTextStyles = { showTextStyleDialog = true },
+                                            onOpenFullLayerManager = { showFullLayerManager = true },
+                                            onOpenBlockManager = { showBlockManagerDialog = true }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            // Phone Portrait: Maximize canvas + expandable bottom drawer
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                    CadCanvasView(
+                                        state = state,
+                                        canvasTheme = prefs.canvasTheme,
+                                        showCrosshairCoords = prefs.showCrosshairCoords,
+                                        hardwareConfig = state.customization.hardwareAccel,
+                                        touchConfig = state.customization.touchGestures,
+                                        isFullScreen = false,
+                                        onToggleFullScreen = viewModel::toggleFullScreen,
+                                        onViewportSizeChanged = viewModel::onViewportSizeChanged,
+                                        onPinchOrPan = viewModel::onPinchOrPan,
+                                        onPanFlingDelta = viewModel::panRawDelta,
+                                        onMouseWheelZoom = viewModel::onMouseWheelZoom,
+                                        onPointerHover = viewModel::onPointerHover,
+                                        onTap = viewModel::onCanvasTap,
+                                        onDoubleTap = viewModel::handleDoubleTap,
+                                        onLongPress = viewModel::handleLongPress,
+                                        onTwoFingerTap = viewModel::handleTwoFingerTap,
+                                        onThreeFingerTap = viewModel::handleThreeFingerTap,
+                                        onSingleDragStart = viewModel::onSingleFingerDragStart,
+                                        onSingleDrag = viewModel::onSingleFingerDrag,
+                                        onSingleDragEnd = viewModel::onSingleFingerDragEnd,
+                                        onCanvasDensityChanged = viewModel::onCanvasDensityChanged,
+                                        onToggleSnapLock = viewModel::toggleLockCurrentSnap,
+                                        onCycleSnapCandidate = viewModel::cycleSnapCandidate,
+                                        onZoomIn = viewModel::zoomInStep,
+                                        onZoomOut = viewModel::zoomOutStep,
+                                        onZoomExtents = viewModel::zoomExtents,
+                                        onZoomAll = viewModel::zoomAll,
+                                        onZoomWindow = { viewModel.selectTool(ActiveTool.ZoomWindow) },
+                                        onZoomPrevious = viewModel::zoomPrevious,
+                                        onTogglePanTool = {
+                                            val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
+                                            viewModel.selectTool(next)
+                                        },
+                                        onClearMeasurement = viewModel::clearMeasurement
+                                    )
+                                }
+
+                                AnimatedVisibility(visible = state.activePanelTab != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 2.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        ActivePanelHost(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenDimSettings = { showDimSettingsDialog = true },
+                                            onOpenTextStyles = { showTextStyleDialog = true },
+                                            onOpenFullLayerManager = { showFullLayerManager = true },
+                                            onOpenBlockManager = { showBlockManagerDialog = true }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -666,6 +853,9 @@ fun CadWorkspaceScreen(
                     }
                     WorkspaceTabButton(Icons.Default.Layers, "Layers", state.activePanelTab == WorkspacePanelTab.LAYERS, "tab_layers") {
                         viewModel.setActivePanelTab(WorkspacePanelTab.LAYERS)
+                    }
+                    WorkspaceTabButton(Icons.Default.Widgets, "Blocks", state.activePanelTab == WorkspacePanelTab.BLOCKS, "tab_blocks") {
+                        viewModel.setActivePanelTab(WorkspacePanelTab.BLOCKS)
                     }
                     WorkspaceTabButton(Icons.Default.SquareFoot, "Measure", state.activePanelTab == WorkspacePanelTab.MEASURE, "tab_measure") {
                         viewModel.setActivePanelTab(WorkspacePanelTab.MEASURE)
@@ -704,7 +894,7 @@ fun CadWorkspaceScreen(
                         onCliFocusChanged = { cliFieldFocused = it }
                     )
 
-                    // CAD Precision Status Bar (OSNAP, END, MID, INT, GRID, GSNAP, ORTHO, POLAR, DYN, UNITS)
+                    // CAD Precision Status Bar (OSNAP, END, MID, INT, GRID, GSNAP, ORTHO, POLAR, OTRACK, LWT, DYN, UNITS)
                     CadStatusBar(
                         state = state,
                         onToggleOsnap = viewModel::toggleOsnap,
@@ -714,6 +904,8 @@ fun CadWorkspaceScreen(
                         onToggleGridSnap = viewModel::toggleGridSnap,
                         onToggleOrtho = viewModel::toggleOrtho,
                         onTogglePolar = viewModel::togglePolar,
+                        onToggleOtrack = viewModel::toggleOtrack,
+                        onToggleLineweight = viewModel::toggleLineweight,
                         onToggleDynamicInput = viewModel::toggleDynamicInput,
                         onOpenUnits = { showUnitsDialog = true }
                     )
@@ -832,10 +1024,61 @@ fun CadWorkspaceScreen(
         PlaceTextDialog(
             doc = state.document,
             position = insertPos,
-            onConfirm = { text, height, rot, styleName, align ->
-                viewModel.commitPlacedText(insertPos, text, height, rot, styleName, align)
+            isMultilineInitial = state.pendingMTextIsMultiline,
+            onConfirm = { text, height, rot, styleName, align, isMultiline ->
+                viewModel.commitPlacedText(insertPos, text, height, rot, styleName, align, isMultiline)
             },
             onDismiss = viewModel::dismissPendingTextPlace
+        )
+    }
+
+    if (showBlockManagerDialog) {
+        BlockManagerDialog(
+            doc = state.document,
+            selectedCount = state.selectedEntities.size,
+            onCreateBlock = { name -> viewModel.createBlockDefinition(name) },
+            onStartInsertBlock = { bName ->
+                viewModel.updateToolConfig { it.copy(insertBlockName = bName) }
+                viewModel.selectTool(ActiveTool.Draw(DrawTool.INSERT))
+            },
+            onDeleteBlock = viewModel::deleteBlockDefinition,
+            onDismiss = { showBlockManagerDialog = false }
+        )
+    }
+
+    if (showInsertBlockDialog) {
+        InsertBlockDialog(
+            doc = state.document,
+            initialBlockName = state.pendingInsertBlockName ?: state.toolConfig.insertBlockName,
+            initialScale = state.toolConfig.insertScale,
+            initialRotationDeg = state.toolConfig.insertRotationDeg,
+            onConfirmInsert = { blockName, insertionPoint, scale, rot ->
+                showInsertBlockDialog = false
+                if (insertionPoint == null) {
+                    viewModel.updateToolConfig {
+                        it.copy(insertBlockName = blockName, insertScale = scale, insertRotationDeg = rot)
+                    }
+                } else {
+                    viewModel.insertBlockReference(blockName, insertionPoint, scale, rot)
+                }
+            },
+            onDismiss = { showInsertBlockDialog = false }
+        )
+    }
+
+    if (showDesignPropertiesDialog) {
+        DesignPropertiesDialog(
+            doc = state.document,
+            onApply = viewModel::updateDesignProperties,
+            onDismiss = { showDesignPropertiesDialog = false }
+        )
+    }
+
+    if (showDrawingExplorerDialog) {
+        DrawingExplorerDialog(
+            doc = state.document,
+            onFocusEntity = viewModel::focusEntityById,
+            onDismiss = { showDrawingExplorerDialog = false }
         )
     }
 
@@ -1159,7 +1402,8 @@ private fun ActivePanelHost(
     viewModel: CadWorkspaceViewModel,
     onOpenDimSettings: () -> Unit,
     onOpenTextStyles: () -> Unit,
-    onOpenFullLayerManager: () -> Unit
+    onOpenFullLayerManager: () -> Unit,
+    onOpenBlockManager: () -> Unit = {}
 ) {
     when (state.activePanelTab) {
         WorkspacePanelTab.DRAW -> DrawToolPanel(
@@ -1177,11 +1421,13 @@ private fun ActivePanelHost(
             activeTool = state.activeTool,
             selectedCount = state.selectedEntities.size,
             config = state.toolConfig,
+            sessionPointsCount = state.session.collectedPoints.size,
             customization = state.customization,
             onSelectTool = viewModel::selectTool,
             onUpdateConfig = viewModel::updateToolConfig,
             onSelectAll = viewModel::selectAll,
-            onDeselectAll = viewModel::deselectAll
+            onDeselectAll = viewModel::deselectAll,
+            onFinishModify = { viewModel.finishActiveTool(closeShape = false) }
         )
         WorkspacePanelTab.DIMENSION -> DimensionToolPanel(
             activeTool = state.activeTool,
@@ -1202,6 +1448,17 @@ private fun ActivePanelHost(
             onUpdateLayer = viewModel::updateLayer,
             onDeleteLayer = viewModel::deleteLayer,
             onOpenFullLayerManager = onOpenFullLayerManager
+        )
+        WorkspacePanelTab.BLOCKS -> BlocksPanel(
+            blocks = state.document.blocks,
+            selectedCount = state.selectedEntities.size,
+            onCreateBlock = { name -> viewModel.createBlockDefinition(name) },
+            onStartInsertBlock = { bName ->
+                viewModel.updateToolConfig { it.copy(insertBlockName = bName) }
+                viewModel.selectTool(ActiveTool.Draw(DrawTool.INSERT))
+            },
+            onDeleteBlock = viewModel::deleteBlockDefinition,
+            onOpenBlockManager = onOpenBlockManager
         )
         WorkspacePanelTab.MEASURE -> MeasureToolPanel(
             state = state,
@@ -1430,6 +1687,8 @@ private fun CadStatusBar(
     onToggleGridSnap: () -> Unit,
     onToggleOrtho: () -> Unit,
     onTogglePolar: () -> Unit,
+    onToggleOtrack: () -> Unit,
+    onToggleLineweight: () -> Unit,
     onToggleDynamicInput: () -> Unit,
     onOpenUnits: () -> Unit
 ) {
@@ -1462,6 +1721,8 @@ private fun CadStatusBar(
         StatusPill("GSNAP", state.snapSettings.gridSnapEnabled, "status_gsnap", onToggleGridSnap)
         StatusPill("ORTHO", state.snapSettings.orthoMode, "status_ortho", onToggleOrtho)
         StatusPill("POLAR", state.snapSettings.polarTracking, "status_polar", onTogglePolar)
+        StatusPill("OTRACK", state.snapSettings.osnapTrackingEnabled, "status_otrack", onToggleOtrack)
+        StatusPill("LWT", state.snapSettings.showLineweights, "status_lwt", onToggleLineweight)
         StatusPill("DYN", state.snapSettings.dynamicInput, "status_dyn", onToggleDynamicInput)
         Spacer(Modifier.width(4.dp))
         Text(
@@ -1475,6 +1736,169 @@ private fun CadStatusBar(
                 .padding(horizontal = 6.dp, vertical = 4.dp)
                 .testTag("status_units_btn")
         )
+    }
+}
+
+@Composable
+private fun TabletVerticalDrawModifyRails(
+    activeTool: ActiveTool,
+    onSelectTool: (ActiveTool) -> Unit,
+    onCollapse: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxHeight()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.fillMaxHeight()) {
+            Row(
+                modifier = Modifier
+                    .width(96.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("DRW/MOD", style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFamily, color = CadCyan)
+                IconButton(onClick = onCollapse, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "Collapse left toolbars", modifier = Modifier.size(16.dp))
+                }
+            }
+            Row(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .width(48.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    DrawTool.entries.filter { it != DrawTool.TRIANGLE }.forEach { tool ->
+                        val selected = activeTool == ActiveTool.Draw(tool)
+                        IconButton(
+                            onClick = { onSelectTool(ActiveTool.Draw(tool)) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(if (selected) CadCyan.copy(alpha = 0.22f) else Color.Transparent, RoundedCornerShape(6.dp))
+                                .testTag("tablet_rail_draw_${tool.commandName.lowercase()}")
+                        ) {
+                            Icon(
+                                toolIconForId("DRAW:${tool.commandName}"),
+                                contentDescription = tool.label,
+                                tint = if (selected) CadCyan else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .width(48.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    ModifyTool.entries.filter { it != ModifyTool.DELETE && it != ModifyTool.UNDO && it != ModifyTool.REDO }.forEach { tool ->
+                        val selected = activeTool == ActiveTool.Modify(tool)
+                        IconButton(
+                            onClick = { onSelectTool(ActiveTool.Modify(tool)) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(if (selected) CadCyan.copy(alpha = 0.22f) else Color.Transparent, RoundedCornerShape(6.dp))
+                                .testTag("tablet_rail_mod_${tool.commandName.lowercase()}")
+                        ) {
+                            Icon(
+                                toolIconForId("MOD:${tool.commandName}"),
+                                contentDescription = tool.label,
+                                tint = if (selected) CadCyan else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletVerticalDimensionRail(
+    activeTool: ActiveTool,
+    onSelectDimension: (DimensionType) -> Unit,
+    onOpenDimSettings: () -> Unit,
+    onCollapse: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .width(52.dp)
+            .fillMaxHeight()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(onClick = onCollapse, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.ChevronRight, contentDescription = "Collapse dimension toolbar", modifier = Modifier.size(16.dp))
+            }
+            DimensionType.entries.forEach { type ->
+                val selected = activeTool == ActiveTool.Dimension(type)
+                IconButton(
+                    onClick = { onSelectDimension(type) },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(if (selected) CadCyan.copy(alpha = 0.22f) else Color.Transparent, RoundedCornerShape(6.dp))
+                        .testTag("tablet_rail_dim_${type.commandName.lowercase()}")
+                ) {
+                    Icon(
+                        Icons.Default.Straighten,
+                        contentDescription = type.label,
+                        tint = if (selected) CadCyan else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onOpenDimSettings, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.Tune, contentDescription = "Dimension Style", tint = CadAmber, modifier = Modifier.size(19.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabletCollapsedRailHandle(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier
+            .width(28.dp)
+            .fillMaxHeight()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = "Expand $label rail", tint = CadCyan, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.height(4.dp))
+            label.forEach { ch ->
+                Text(ch.toString(), style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFamily, color = CadCyan)
+            }
+        }
     }
 }
 

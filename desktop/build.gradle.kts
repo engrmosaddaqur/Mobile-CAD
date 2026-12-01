@@ -11,7 +11,7 @@ java {
 
 application {
     mainClass.set("com.example.desktop.MobileCadWindowsAppKt")
-    applicationName = "MOBILE CAD"
+    applicationName = "CAD MASTER"
 }
 
 sourceSets {
@@ -30,6 +30,7 @@ sourceSets {
                 "com/example/cad/io/DwgEngine.kt",
                 "com/example/cad/io/CadExportConfig.kt",
                 "com/example/cad/io/CadVectorExporter.kt",
+                "com/example/cad/io/CadMasterCodec.kt",
                 "com/example/cad/io/SampleDrawings.kt",
                 "com/example/cad/engine/UndoRedoManager.kt",
                 "com/example/cad/engine/LayerManagerService.kt",
@@ -43,7 +44,7 @@ sourceSets {
 }
 
 tasks.jar {
-    archiveFileName.set("mobile-cad-desktop.jar")
+    archiveFileName.set("cad-master-desktop.jar")
     manifest {
         attributes["Main-Class"] = "com.example.desktop.MobileCadWindowsAppKt"
     }

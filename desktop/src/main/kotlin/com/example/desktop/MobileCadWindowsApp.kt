@@ -1,6 +1,7 @@
 package com.example.desktop
 
 import com.example.cad.engine.ActiveTool
+import com.example.cad.engine.CadDimensioningEngine
 import com.example.cad.engine.CadToolExecutor
 import com.example.cad.engine.CommandProcessor
 import com.example.cad.engine.DrawTool
@@ -17,17 +18,22 @@ import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.SnapEngine
 import com.example.cad.geometry.SnapResult
+import com.example.cad.io.CadMasterCodec
 import com.example.cad.io.DwgEngine
 import com.example.cad.io.DwgOperationResult
 import com.example.cad.io.DxfParser
 import com.example.cad.io.DxfWriter
 import com.example.cad.io.SampleDrawings
-import com.example.cad.model.AciColors
+import com.example.cad.model.Bounds2D
+import com.example.cad.model.CadAngleFormat
+import com.example.cad.model.CadBlockDefinition
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
 import com.example.cad.model.CadLayer
+import com.example.cad.model.CadLayout
 import com.example.cad.model.CadLineType
+import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.DimensionType
@@ -44,38 +50,29 @@ import java.awt.Font
 import java.awt.Frame
 import java.awt.Graphics
 import java.awt.Graphics2D
-import java.awt.GridLayout
 import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.Point
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import java.awt.image.BufferedImage
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.prefs.Preferences
 import javax.swing.BorderFactory
-import javax.swing.Box
 import javax.swing.DefaultComboBoxModel
-import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JFileChooser
 import javax.swing.JFrame
 import javax.swing.JLabel
-import javax.swing.JList
-import javax.swing.JMenu
-import javax.swing.JMenuBar
-import javax.swing.JMenuItem
 import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
-import javax.swing.JTabbedPane
 import javax.swing.JTextField
+import javax.swing.JToolBar
 import javax.swing.SwingUtilities
 import javax.swing.UIManager
 import javax.swing.filechooser.FileNameExtensionFilter
@@ -83,7 +80,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
+class MobileCadFrame : JFrame("CAD MASTER — Professional 2D CAD") {
 
     private val desktopPrefs = Preferences.userNodeForPackage(MobileCadFrame::class.java)
     private var customization: WorkspaceCustomizationConfig =
@@ -98,6 +95,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     private var toolConfig: ToolNumericConfig = ToolNumericConfig()
     private val undoManager = UndoRedoManager(defaultMaxDepth = 50)
     private var spatialIndex: CadSpatialIndex = CadSpatialIndex.build(doc.entities, doc.blocks)
+    private var clipboardEntities: List<CadEntity> = emptyList()
 
     private var viewport: DesktopViewport = DesktopViewport(viewWidthPx = 1000.0, viewHeightPx = 680.0)
     private var cursorWorld: Vec2? = null
@@ -106,6 +104,13 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     private var isFullScreenCanvas: Boolean = false
     private var savedFile: File? = null
 
+    private var drawToolbarCollapsed = false
+    private var modifyToolbarCollapsed = false
+    private var dimToolbarCollapsed = false
+    private var inspectorCollapsed = false
+
+    private val titleStripDocLabel = JLabel("CAD MASTER | ${doc.name}")
+    private val titleStripMetaLabel = JLabel("")
     private val promptLabel = DesktopTheme.label("Ready — Select objects or pick a drawing tool", bold = true).apply {
         foreground = DesktopTheme.ACCENT_CYAN
     }
@@ -113,9 +118,14 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         font = Font(Font.MONOSPACED, Font.PLAIN, 12)
         foreground = DesktopTheme.TEXT_PRIMARY
     }
-    private val commandField = DesktopTheme.textField("", 28).apply {
+    private val commandSuggestLabel = DesktopTheme.label("", muted = true).apply {
+        font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+        foreground = DesktopTheme.ACCENT_AMBER
+    }
+    private val commandField = DesktopTheme.textField("", 30).apply {
         font = Font(Font.MONOSPACED, Font.PLAIN, 13)
     }
+    private val commandHistoryArea = DesktopClassicChrome.buildCommandHistoryArea()
 
     private val layerComboModel = DefaultComboBoxModel<String>()
     private val layerQuickCombo = JComboBox(layerComboModel).apply {
@@ -123,26 +133,286 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         foreground = DesktopTheme.TEXT_PRIMARY
     }
 
-    private val propsBody = JPanel().apply { DesktopTheme.stylePanel(this) }
-    private val layerSideModel = DefaultListModel<String>()
-    private val layerSideList = JList(layerSideModel).apply {
-        background = DesktopTheme.BG_BASE
-        foreground = DesktopTheme.TEXT_PRIMARY
-    }
-
-    private lateinit var railPanel: JPanel
-    private lateinit var leftToolRail: JScrollPane
-    private lateinit var rightInspector: JTabbedPane
-    private lateinit var topToolbar: JPanel
+    private lateinit var topChromePanel: JPanel
+    private lateinit var standardToolbar: JToolBar
     private lateinit var quickAccessPanel: JPanel
+    private lateinit var leftToolbarsHost: JPanel
+    private lateinit var rightDimToolbarHost: JPanel
+    private lateinit var layoutTabsPanel: JPanel
     private lateinit var bottomBar: JPanel
     private lateinit var fullScreenExitFloat: JButton
+    private lateinit var inspectorPanel: DesktopInspectorPanel
+
     private lateinit var osnapBtn: JButton
     private lateinit var gridBtn: JButton
     private lateinit var gsnapBtn: JButton
     private lateinit var orthoBtn: JButton
     private lateinit var polarBtn: JButton
+    private lateinit var otrackBtn: JButton
+    private lateinit var lwtBtn: JButton
+    private lateinit var dynBtn: JButton
     private lateinit var unitBtn: JButton
+
+    private val classicActions: ClassicDesktopActions = object : ClassicDesktopActions {
+        override fun getDocument(): CadDocument = doc
+        override fun loadSample(doc: CadDocument) { savedFile = null; loadDocument(doc) }
+        override fun openDrawing() = openDrawingDialog()
+        override fun saveDrawing(saveAs: Boolean) = saveDrawingDialog(saveAs)
+        override fun exportWithSettings() = exportWithSettingsDialog()
+        override fun plotPreview() = DesktopDialogs.showPlotPreviewDialog(this@MobileCadFrame, doc)
+
+        override fun undo() = performUndo()
+        override fun redo() = performRedo()
+        override fun cutSelection() = this@MobileCadFrame.cutSelection()
+        override fun copySelection() = this@MobileCadFrame.copySelection()
+        override fun pasteSelection() = this@MobileCadFrame.pasteSelection()
+        override fun selectAll() = selectAllEntities()
+        override fun deselectAll() = deselectAllEntities()
+        override fun eraseSelection() = eraseSelectedEntities()
+
+        override fun setSelectTool() = setActiveTool(ActiveTool.Select, "SELECT: Click object or drag Window/Crossing box")
+        override fun setPanTool() = setActiveTool(ActiveTool.Pan, "PAN: Drag canvas")
+        override fun zoomIn() {
+            viewport = viewport.zoomAtScreenPoint(1.25, viewport.viewWidthPx / 2.0, viewport.viewHeightPx / 2.0)
+            canvasPanel.repaint()
+        }
+        override fun zoomOut() {
+            viewport = viewport.zoomAtScreenPoint(0.8, viewport.viewWidthPx / 2.0, viewport.viewHeightPx / 2.0)
+            canvasPanel.repaint()
+        }
+        override fun zoomExtents() = this@MobileCadFrame.zoomExtents()
+        override fun zoomPrevious() {
+            viewport = viewport.zoomPrevious()
+            canvasPanel.repaint()
+        }
+        override fun zoomWindow() = setActiveTool(ActiveTool.ZoomWindow, "ZOOM WINDOW: Drag rectangle across region")
+        override fun setBackgroundTheme(theme: CanvasBackgroundTheme) {
+            bgTheme = theme
+            canvasPanel.repaint()
+        }
+        override fun toggleFullScreen() = toggleFullScreenCanvas()
+
+        override fun runCommand(cmd: String) = submitCommand(cmd)
+        override fun finishCommand() = finishActiveTool()
+        override fun closePolylineCommand() = closeActivePolyline()
+        override fun cancelCommand() = cancelActiveTool()
+
+        override fun openLayerManager() = this@MobileCadFrame.openLayerManager()
+        override fun openBlocksManager() {
+            inspectorCollapsed = false
+            inspectorPanel.isVisible = true
+            inspectorPanel.selectTab(2)
+            revalidate()
+        }
+        override fun openExplorerPanel() {
+            inspectorCollapsed = false
+            inspectorPanel.isVisible = true
+            inspectorPanel.selectTab(4)
+            revalidate()
+        }
+        override fun openDesignPropsPanel() {
+            inspectorCollapsed = false
+            inspectorPanel.isVisible = true
+            inspectorPanel.selectTab(3)
+            revalidate()
+        }
+        override fun openTextStyleManager() = this@MobileCadFrame.openTextStyleManager()
+        override fun openDimStyleManager() = openDimensionStyleManager()
+        override fun openUnitsDialog() = openUnitSettings()
+        override fun openDraftingSettings() = openDraftingSettingsDialog()
+        override fun openCustomizeDialog() = openCustomizeWorkspace()
+        override fun selectLayerFromToolbar(layerName: String) {
+            doc = doc.copy(currentLayerName = layerName)
+            refreshAllPanels()
+        }
+
+        override fun toggleOsnap() { snapSettings = snapSettings.copy(osnapEnabled = !snapSettings.osnapEnabled); refreshStatusFlags() }
+        override fun toggleGrid() { snapSettings = snapSettings.copy(gridVisible = !snapSettings.gridVisible); refreshStatusFlags(); canvasPanel.repaint() }
+        override fun toggleGridSnap() { snapSettings = snapSettings.copy(gridSnapEnabled = !snapSettings.gridSnapEnabled); refreshStatusFlags() }
+        override fun toggleOrtho() { snapSettings = snapSettings.copy(orthoMode = !snapSettings.orthoMode); refreshStatusFlags() }
+        override fun togglePolar() { snapSettings = snapSettings.copy(polarTracking = !snapSettings.polarTracking); refreshStatusFlags() }
+        override fun toggleOtrack() { snapSettings = snapSettings.copy(osnapTrackingEnabled = !snapSettings.osnapTrackingEnabled); refreshStatusFlags() }
+        override fun toggleLineweight() { snapSettings = snapSettings.copy(showLineweights = !snapSettings.showLineweights); refreshStatusFlags(); canvasPanel.repaint() }
+        override fun toggleDynamicInput() { snapSettings = snapSettings.copy(dynamicInput = !snapSettings.dynamicInput); refreshStatusFlags() }
+
+        override fun switchLayout(layoutId: String) = switchToLayout(layoutId)
+        override fun addLayout() = createPaperLayout()
+        override fun renameActiveLayout() = renameCurrentPaperLayout()
+        override fun deleteActiveLayout() = deleteCurrentPaperLayout()
+
+        override fun expressIsolateCurrentLayer() {
+            val res = LayerManagerService.isolateLayer(doc, doc.currentLayerName)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+        }
+        override fun expressShowAllLayers() {
+            val r1 = LayerManagerService.showAllLayers(doc)
+            val r2 = LayerManagerService.thawAllLayers(r1.document)
+            applyDocumentChange("Show/Thaw All Layers") { r2.document }
+        }
+        override fun expressUnlockAllLayers() {
+            val res = LayerManagerService.unlockAllLayers(doc)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+        }
+        override fun expressPurgeUnusedLayers() {
+            val res = LayerManagerService.purgeUnusedLayers(doc)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+            else appendCommandLog(res.message)
+        }
+        override fun expressDimensionSelectedLines() {
+            val selectedLines = doc.entities.filterIsInstance<CadLine>().filter { it.isSelected }
+            if (selectedLines.isEmpty()) {
+                appendCommandLog("Select one or more Line entities first to auto-dimension.")
+                return
+            }
+            applyDocumentChange("Dim Selected Lines") { cur ->
+                val dims = selectedLines.map { line ->
+                    CadDimensioningEngine.buildDimensionEntity(
+                        p1 = line.start, p2 = line.end, placementPt = null,
+                        doc = cur, preferredType = DimensionType.ALIGNED, sourceEntityId = line.id
+                    )
+                }
+                cur.copy(entities = cur.entities + dims, isDirty = true)
+            }
+        }
+
+        override fun toggleDrawToolbar() {
+            drawToolbarCollapsed = !drawToolbarCollapsed
+            rebuildLeftToolbars()
+        }
+        override fun toggleModifyToolbar() {
+            modifyToolbarCollapsed = !modifyToolbarCollapsed
+            rebuildLeftToolbars()
+        }
+        override fun toggleDimensionToolbar() {
+            dimToolbarCollapsed = !dimToolbarCollapsed
+            rebuildRightDimToolbar()
+        }
+        override fun toggleInspectorPanel() {
+            inspectorCollapsed = !inspectorCollapsed
+            inspectorPanel.isVisible = !inspectorCollapsed
+            revalidate()
+        }
+        override fun showAboutDialog() {
+            JOptionPane.showMessageDialog(
+                this@MobileCadFrame,
+                "CAD MASTER Desktop\nProfessional Cross-Platform 2D CAD Software\nClassic Drafting Workspace • Native .cadmaster, DXF AC1024, PDF/SVG/PNG Export",
+                "About CAD MASTER",
+                JOptionPane.INFORMATION_MESSAGE
+            )
+        }
+        override fun showCommandHelp() = showHelpDialog()
+        override fun exitApp() = dispose()
+    }
+
+    private val inspectorHost = object : DesktopInspectorPanel.DesktopInspectorHost {
+        override fun getDocument(): CadDocument = doc
+        override fun setCurrentLayer(name: String) {
+            val res = LayerManagerService.setCurrentLayer(doc, name)
+            doc = res.document
+            refreshAllPanels()
+            appendCommandLog(res.message)
+        }
+        override fun toggleLayerOn(name: String) {
+            val res = LayerManagerService.toggleVisibility(doc, name)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+        }
+        override fun toggleLayerFreeze(name: String) {
+            val res = LayerManagerService.toggleFreeze(doc, name)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+        }
+        override fun toggleLayerLock(name: String) {
+            val res = LayerManagerService.toggleLock(doc, name)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+        }
+        override fun createLayer(name: String, colorArgb: Int, aci: Int) {
+            val res = LayerManagerService.createLayer(doc, name, colorArgb, aci)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+        }
+        override fun deleteLayer(name: String) {
+            val res = LayerManagerService.deleteLayer(doc, name)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+            else appendCommandLog(res.message)
+        }
+        override fun openFullLayerManager() = this@MobileCadFrame.openLayerManager()
+        override fun showAllLayers() = classicActions.expressShowAllLayers()
+        override fun isolateLayer(name: String) {
+            val res = LayerManagerService.isolateLayer(doc, name)
+            if (res.changed) applyDocumentChange(res.actionLabel) { res.document }
+        }
+        override fun updateSelectedCommonProperties(
+            layerName: String?, colorArgb: Int?, clearCustomColor: Boolean,
+            lineType: CadLineType?, clearCustomLineType: Boolean,
+            lineWeightMm: Float?, transparency: Float?
+        ) {
+            if (doc.entities.none { it.isSelected }) return
+            applyDocumentChange("Edit Properties") { cur ->
+                cur.copy(
+                    entities = cur.entities.map { e ->
+                        if (!e.isSelected) e
+                        else e.copyCommon(
+                            layerName = layerName ?: e.layerName,
+                            colorArgb = if (clearCustomColor) null else (colorArgb ?: e.colorArgb),
+                            lineType = if (clearCustomLineType) null else (lineType ?: e.lineType),
+                            lineWeightMm = lineWeightMm ?: e.lineWeightMm,
+                            transparency = transparency ?: e.transparency
+                        )
+                    },
+                    isDirty = true
+                )
+            }
+        }
+        override fun updateSingleEntityGeometry(updated: CadEntity) {
+            applyDocumentChange("Edit Geometry") { cur ->
+                val synced = GeometryOperations.updateAssociativeDimensions(
+                    cur.entities.map { if (it.id == updated.id) updated else it }
+                )
+                cur.copy(entities = synced, isDirty = true)
+            }
+        }
+        override fun createBlockFromSelection(name: String) = createBlockDefinitionFromSelection(name)
+        override fun insertBlock(name: String) = promptInsertBlock(name)
+        override fun deleteBlock(name: String) = deleteBlockDefinition(name)
+        override fun updateDesignProperties(
+            drawingName: String, projectGroup: String, units: CadUnits, unitFormat: CadUnitFormat,
+            angleFormat: CadAngleFormat, paperW: Double, paperH: Double, titleText: String,
+            dwgNo: String, author: String
+        ) {
+            applyDocumentChange("Design Properties") { cur ->
+                val updatedLayouts = cur.layouts.map { lay ->
+                    if (lay.id == cur.activeLayoutId) {
+                        lay.copy(
+                            paperWidthMm = paperW,
+                            paperHeightMm = paperH,
+                            titleBlockTitle = titleText.ifEmpty { drawingName },
+                            titleBlockDrawingNo = dwgNo,
+                            titleBlockAuthor = author
+                        )
+                    } else lay
+                }
+                cur.copy(
+                    name = drawingName,
+                    projectGroup = projectGroup,
+                    units = units,
+                    unitFormat = unitFormat,
+                    angleFormat = angleFormat,
+                    layouts = updatedLayouts,
+                    dimensionStyle = cur.dimensionStyle.copy(units = units),
+                    isDirty = true
+                )
+            }
+        }
+        override fun selectAndFocusEntity(entityId: String) {
+            val target = doc.entities.firstOrNull { it.id == entityId } ?: return
+            doc = doc.copy(entities = doc.entities.map { it.copyCommon(isSelected = it.id == entityId) })
+            val b = GeometryEngine.boundsOf(target, doc.blocks)
+            val pad = max(20.0, max(b.width, b.height) * 0.8)
+            viewport = viewport.zoomToBounds(Bounds2D(b.minX - pad, b.minY - pad, b.maxX + pad, b.maxY + pad), 0.75)
+            refreshAllPanels()
+            canvasPanel.repaint()
+        }
+        override fun switchToLayout(layoutId: String) = this@MobileCadFrame.switchToLayout(layoutId)
+        override fun onToggleCollapsed() = classicActions.toggleInspectorPanel()
+    }
 
     private val canvasPanel = object : JPanel() {
         private var pressPoint: Point? = null
@@ -190,6 +460,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                         if (before != null && before != doc) {
                             undoManager.record(before, "Grip Stretch")
                             rebuildIndex()
+                            refreshAllPanels()
                         }
                         gripDragging = null
                         gripSnapshotDoc = null
@@ -202,10 +473,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                         boxSelecting = false
                         if (drag != null) {
                             if (activeTool is ActiveTool.ZoomWindow) {
-                                viewport = viewport.zoomToBounds(
-                                    com.example.cad.model.Bounds2D.fromPoints(listOf(drag.first, drag.second)),
-                                    0.92
-                                )
+                                viewport = viewport.zoomToBounds(Bounds2D.fromPoints(listOf(drag.first, drag.second)), 0.92)
                                 setActiveTool(ActiveTool.Select, "Zoomed to window")
                             } else {
                                 selectByBox(drag.first, drag.second, e.isShiftDown)
@@ -214,10 +482,9 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                         repaint()
                         return
                     }
-
                     val start = pressPoint
                     if (start != null && hypot((e.x - start.x).toDouble(), (e.y - start.y).toDouble()) < 6.0 && SwingUtilities.isLeftMouseButton(e)) {
-                        if (e.clickCount >= 2 && (activeTool == ActiveTool.Draw(DrawTool.POLYLINE) || activeTool == ActiveTool.Draw(DrawTool.SPLINE))) {
+                        if (e.clickCount >= 2 && (activeTool == ActiveTool.Draw(DrawTool.POLYLINE) || activeTool == ActiveTool.Draw(DrawTool.MULTILINE) || activeTool == ActiveTool.Draw(DrawTool.HATCH) || activeTool == ActiveTool.Draw(DrawTool.SPLINE))) {
                             finishActiveTool()
                             return
                         }
@@ -253,7 +520,10 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                         val target = doc.entities.firstOrNull { it.id == grip.first }
                         if (target != null) {
                             val moved = GeometryOperations.moveGrip(target, grip.second, snapped)
-                            doc = doc.copy(entities = doc.entities.map { if (it.id == target.id) moved else it }, isDirty = true)
+                            val synced = GeometryOperations.updateAssociativeDimensions(
+                                doc.entities.map { if (it.id == target.id) moved else it }
+                            )
+                            doc = doc.copy(entities = synced, isDirty = true)
                         }
                         cursorWorld = snapped
                         updateCoordinateHud(snapped)
@@ -322,13 +592,8 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 val drawMs = (endNs - startNs) / 1_000_000.0
                 val modeStr = if (customization.hardwareAccel.gpuAcceleratedCanvas) "GPU" else "SW"
                 val hudText = String.format(
-                    Locale.US,
-                    "%s • %d FPS (%.1fms) • %d/%d",
-                    modeStr,
-                    smoothedFps,
-                    drawMs,
-                    DesktopRenderer.lastRenderedVisibleCount,
-                    doc.entities.size
+                    Locale.US, "%s • %d FPS (%.1fms) • %d/%d",
+                    modeStr, smoothedFps, drawMs, DesktopRenderer.lastRenderedVisibleCount, doc.entities.size
                 )
                 g2.color = Color(19, 27, 38, 210)
                 g2.fillRoundRect(10, 10, 265, 24, 8, 8)
@@ -344,211 +609,63 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         layout = BorderLayout()
         contentPane.background = DesktopTheme.BG_BASE
 
-        buildMenuBar()
-        buildToolbarsAndDocks()
-        refreshLayerUi()
-        refreshPropertiesPanel()
+        DesktopClassicChrome.loadAppIconImage()?.let { iconImage = it }
+        jMenuBar = DesktopClassicChrome.buildClassicMenuBar(classicActions)
+        buildClassicLayout()
+        refreshAllPanels()
         refreshStatusFlags()
         setupKeyboardShortcuts()
 
-        setSize(1340, 860)
+        setSize(1440, 900)
         setLocationRelativeTo(null)
         SwingUtilities.invokeLater { zoomExtents() }
     }
 
-    private fun buildMenuBar() {
-        val bar = JMenuBar().apply {
-            background = DesktopTheme.BG_PANEL
-            border = BorderFactory.createMatteBorder(0, 0, 1, 0, DesktopTheme.BORDER)
-        }
+    private fun buildClassicLayout() {
+        val iconImg = DesktopClassicChrome.loadAppIconImage()
+        val titleStrip = DesktopClassicChrome.buildClassicTitleStrip(iconImg, titleStripDocLabel, titleStripMetaLabel)
 
-        fun menu(title: String, builder: JMenu.() -> Unit): JMenu {
-            return JMenu(title).apply {
-                foreground = DesktopTheme.TEXT_PRIMARY
-                builder()
+        layerQuickCombo.addActionListener {
+            val sel = layerQuickCombo.selectedItem as? String ?: return@addActionListener
+            if (!sel.equals(doc.currentLayerName, true)) {
+                doc = doc.copy(currentLayerName = sel)
+                refreshAllPanels()
             }
         }
-
-        fun item(title: String, action: () -> Unit): JMenuItem {
-            return JMenuItem(title).apply { addActionListener { action() } }
-        }
-
-        bar.add(menu("File") {
-            add(item("New Blank Drawing") { loadDocument(SampleDrawings.blankDrawing("Drawing1")) })
-            add(item("Sample: Studio Floor Plan") { loadDocument(SampleDrawings.architecturalStudioFloorPlan()) })
-            add(item("Sample: Mechanical Bracket") { loadDocument(SampleDrawings.mechanicalGearBracket()) })
-            addSeparator()
-            add(item("Open DXF / DWG... (Ctrl+O)") { openDrawingDialog() })
-            add(item("Save DXF... (Ctrl+S)") { saveDxfDialog() })
-            add(item("Export with Settings (PDF / SVG / PNG)...") { exportWithSettingsDialog() })
-            add(item("Quick Export SVG...") { exportSvgDialog() })
-            add(item("Quick Export PNG...") { exportPngDialog() })
-            addSeparator()
-            add(item("Plot Preview... (Ctrl+P)") { DesktopDialogs.showPlotPreviewDialog(this@MobileCadFrame, doc) })
-        })
-
-        bar.add(menu("Edit") {
-            add(item("Undo (Ctrl+Z)") { performUndo() })
-            add(item("Redo (Ctrl+Y)") { performRedo() })
-            addSeparator()
-            add(item("Select All (Ctrl+A)") { selectAllEntities() })
-            add(item("Deselect All (Esc)") { deselectAllEntities() })
-            add(item("Erase Selected (Del)") { eraseSelectedEntities() })
-        })
-
-        bar.add(menu("View") {
-            add(item("Zoom Extents (Z E)") { zoomExtents() })
-            add(item("Zoom Previous (Z P)") { viewport = viewport.zoomPrevious(); canvasPanel.repaint() })
-            add(item("Zoom Window (Z W)") { setActiveTool(ActiveTool.ZoomWindow, "Drag window to zoom") })
-            addSeparator()
-            add(item("Toggle Full Screen Canvas (F11)") { toggleFullScreenCanvas() })
-            addSeparator()
-            CanvasBackgroundTheme.entries.forEach { t ->
-                add(item("Theme: ${t.label}") {
-                    bgTheme = t
-                    canvasPanel.repaint()
-                })
-            }
-        })
-
-        bar.add(menu("Drafting") {
-            add(item("Layer Properties Manager... (LA)") { openLayerManager() })
-            add(item("Drafting Settings & OSNAP... (DS)") { openDraftingSettings() })
-            add(item("Text Style Manager... (ST)") { openTextStyleManager() })
-            add(item("Dimension Style Manager... (DST)") { openDimensionStyleManager() })
-            add(item("Drawing Units... (UN)") { openUnitSettings() })
-            addSeparator()
-            add(item("Customize Tools, Shortcuts & GPU... (CUI)") { openCustomizeWorkspace() })
-        })
-
-        jMenuBar = bar
-    }
-
-    private fun buildToolbarsAndDocks() {
-        val mainButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 5)).apply {
-            DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
-            add(DesktopTheme.button("Open DXF/DWG").apply { addActionListener { openDrawingDialog() } })
-            add(DesktopTheme.button("Save DXF").apply { addActionListener { saveDxfDialog() } })
-            add(DesktopTheme.button("Undo").apply { addActionListener { performUndo() } })
-            add(DesktopTheme.button("Redo").apply { addActionListener { performRedo() } })
-            add(Box.createHorizontalStrut(6))
-            add(DesktopTheme.label("Layer:", muted = true))
-            layerQuickCombo.preferredSize = Dimension(145, 28)
-            layerQuickCombo.addActionListener {
-                val sel = layerQuickCombo.selectedItem as? String ?: return@addActionListener
-                if (!sel.equals(doc.currentLayerName, true)) {
-                    doc = doc.copy(currentLayerName = sel)
-                }
-            }
-            add(layerQuickCombo)
-            add(DesktopTheme.button("Layers...").apply { addActionListener { openLayerManager() } })
-            add(DesktopTheme.button("Text Styles").apply { addActionListener { openTextStyleManager() } })
-            add(DesktopTheme.button("Dim Style").apply { addActionListener { openDimensionStyleManager() } })
-            add(DesktopTheme.button("Units").apply { addActionListener { openUnitSettings() } })
-            add(DesktopTheme.button("Zoom Fit").apply { addActionListener { zoomExtents() } })
-            add(DesktopTheme.button("Plot Preview", accent = true).apply { addActionListener { DesktopDialogs.showPlotPreviewDialog(this@MobileCadFrame, doc) } })
-            add(DesktopTheme.button("Full Screen").apply { addActionListener { toggleFullScreenCanvas() } })
-            add(DesktopTheme.button("Customize (CUI)").apply { addActionListener { openCustomizeWorkspace() } })
-        }
+        standardToolbar = DesktopClassicChrome.buildStandardToolbar(classicActions, layerQuickCombo)
 
         quickAccessPanel = JPanel(FlowLayout(FlowLayout.LEFT, 5, 3)).apply {
             DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
             border = BorderFactory.createMatteBorder(1, 0, 0, 0, DesktopTheme.BORDER)
         }
 
-        topToolbar = JPanel(BorderLayout()).apply {
+        topChromePanel = JPanel(BorderLayout()).apply {
             DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
-            border = BorderFactory.createMatteBorder(0, 0, 1, 0, DesktopTheme.BORDER)
-            add(mainButtonsRow, BorderLayout.NORTH)
+            add(titleStrip, BorderLayout.NORTH)
+            add(standardToolbar, BorderLayout.CENTER)
             add(quickAccessPanel, BorderLayout.SOUTH)
         }
 
-        railPanel = JPanel().apply {
-            layout = GridLayout(0, 1, 4, 4)
-            DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
-            border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
-        }
-        rebuildCustomizedToolbars()
-        leftToolRail = JScrollPane(railPanel).apply {
-            preferredSize = Dimension(150, 600)
-            border = BorderFactory.createMatteBorder(0, 0, 0, 1, DesktopTheme.BORDER)
-            verticalScrollBar.unitIncrement = 16
-        }
-
-        // Right inspector dock: Properties + Layers
-        layerSideList.addListSelectionListener { e ->
-            if (!e.valueIsAdjusting) {
-                layerSideList.selectedValue?.let { sel ->
-                    doc = doc.copy(currentLayerName = sel)
-                    layerQuickCombo.selectedItem = sel
-                }
-            }
-        }
-        val layersDock = JPanel(BorderLayout(4, 6)).apply {
-            DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
-            border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
-            add(JScrollPane(layerSideList), BorderLayout.CENTER)
-            add(DesktopTheme.button("Open Full Layer Manager...", accent = true).apply {
-                addActionListener { openLayerManager() }
-            }, BorderLayout.SOUTH)
-        }
-        val propsScroll = JScrollPane(propsBody).apply { border = null }
-        rightInspector = JTabbedPane().apply {
-            preferredSize = Dimension(255, 600)
+        // Left Side-by-Side Vertical Toolbars (DRAW + MODIFY)
+        leftToolbarsHost = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
             background = DesktopTheme.BG_PANEL
-            foreground = DesktopTheme.TEXT_PRIMARY
-            addTab("Properties", propsScroll)
-            addTab("Layers", layersDock)
+        }
+        rebuildLeftToolbars()
+
+        // Right Vertical DIMENSION Toolbar + Dockable 5-Tab Inspector
+        rightDimToolbarHost = JPanel(BorderLayout()).apply {
+            background = DesktopTheme.BG_PANEL
+        }
+        rebuildRightDimToolbar()
+        inspectorPanel = DesktopInspectorPanel(inspectorHost)
+        val rightContainer = JPanel(BorderLayout()).apply {
+            add(rightDimToolbarHost, BorderLayout.WEST)
+            add(inspectorPanel, BorderLayout.CENTER)
         }
 
-        // Bottom Command Line + CAD Status Bar
-        commandField.addActionListener {
-            val raw = commandField.text
-            commandField.text = ""
-            submitCommand(raw)
-        }
-        val cliRow = JPanel(BorderLayout(8, 4)).apply {
-            DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
-            border = BorderFactory.createEmptyBorder(5, 8, 5, 8)
-            val leftLbl = DesktopTheme.label("CMD:", bold = true).apply { foreground = DesktopTheme.ACCENT_AMBER }
-            val rightBtns = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
-                DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
-                add(DesktopTheme.button("Done").apply { addActionListener { finishActiveTool() } })
-                add(DesktopTheme.button("Esc").apply { addActionListener { cancelActiveTool() } })
-            }
-            add(leftLbl, BorderLayout.WEST)
-            add(commandField, BorderLayout.CENTER)
-            add(rightBtns, BorderLayout.EAST)
-        }
-
-        osnapBtn = DesktopTheme.button("OSNAP").apply { addActionListener { snapSettings = snapSettings.copy(osnapEnabled = !snapSettings.osnapEnabled); refreshStatusFlags() } }
-        gridBtn = DesktopTheme.button("GRID").apply { addActionListener { snapSettings = snapSettings.copy(gridVisible = !snapSettings.gridVisible); refreshStatusFlags(); canvasPanel.repaint() } }
-        gsnapBtn = DesktopTheme.button("SNAP").apply { addActionListener { snapSettings = snapSettings.copy(gridSnapEnabled = !snapSettings.gridSnapEnabled); refreshStatusFlags() } }
-        orthoBtn = DesktopTheme.button("ORTHO").apply { addActionListener { snapSettings = snapSettings.copy(orthoMode = !snapSettings.orthoMode); refreshStatusFlags() } }
-        polarBtn = DesktopTheme.button("POLAR").apply { addActionListener { snapSettings = snapSettings.copy(polarTracking = !snapSettings.polarTracking); refreshStatusFlags() } }
-        unitBtn = DesktopTheme.button("mm").apply { addActionListener { openUnitSettings() } }
-
-        val statusRow = JPanel(BorderLayout(8, 0)).apply {
-            DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
-            border = BorderFactory.createEmptyBorder(4, 8, 4, 8)
-            val flags = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0)).apply {
-                DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
-                add(osnapBtn); add(gridBtn); add(gsnapBtn); add(orthoBtn); add(polarBtn)
-                add(DesktopTheme.button("DSET...").apply { addActionListener { openDraftingSettings() } })
-                add(unitBtn)
-            }
-            add(promptLabel, BorderLayout.WEST)
-            add(flags, BorderLayout.CENTER)
-            add(coordsLabel, BorderLayout.EAST)
-        }
-
-        bottomBar = JPanel(BorderLayout()).apply {
-            DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
-            border = BorderFactory.createMatteBorder(1, 0, 0, 0, DesktopTheme.BORDER)
-            add(cliRow, BorderLayout.NORTH)
-            add(statusRow, BorderLayout.SOUTH)
-        }
-
+        // Center Workspace: Canvas + Model/Layout1/Layout2 tabs
+        layoutTabsPanel = JPanel()
+        DesktopClassicChrome.populateLayoutTabsBar(layoutTabsPanel, doc, classicActions)
         fullScreenExitFloat = DesktopTheme.button("Exit Full Screen (F11 / Esc)", accent = true).apply {
             isVisible = false
             addActionListener { toggleFullScreenCanvas() }
@@ -560,76 +677,88 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         canvasPanel.layout = BorderLayout()
         canvasPanel.add(centerOverlayBar, BorderLayout.NORTH)
 
-        add(topToolbar, BorderLayout.NORTH)
-        add(leftToolRail, BorderLayout.WEST)
-        add(canvasPanel, BorderLayout.CENTER)
-        add(rightInspector, BorderLayout.EAST)
+        val centerWorkspace = JPanel(BorderLayout()).apply {
+            add(canvasPanel, BorderLayout.CENTER)
+            add(layoutTabsPanel, BorderLayout.SOUTH)
+        }
+
+        // Bottom Command Line (History + Suggestions + Input + Status Bar)
+        DesktopClassicChrome.attachAutocompleteToCommandField(commandField, commandSuggestLabel) { raw ->
+            submitCommand(raw)
+        }
+        val cliHistoryScroll = JScrollPane(commandHistoryArea).apply {
+            preferredSize = Dimension(600, 56)
+            border = BorderFactory.createMatteBorder(0, 0, 1, 0, DesktopTheme.BORDER)
+        }
+        val cliInputRow = JPanel(BorderLayout(8, 2)).apply {
+            DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
+            border = BorderFactory.createEmptyBorder(4, 8, 4, 8)
+            val leftLbl = DesktopTheme.label("Command:", bold = true).apply { foreground = DesktopTheme.ACCENT_AMBER }
+            val centerStack = JPanel(BorderLayout()).apply {
+                isOpaque = false
+                add(commandField, BorderLayout.CENTER)
+                add(commandSuggestLabel, BorderLayout.EAST)
+            }
+            val rightBtns = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0)).apply {
+                DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
+                add(DesktopTheme.button("Done").apply { addActionListener { finishActiveTool() } })
+                add(DesktopTheme.button("Close").apply { addActionListener { closeActivePolyline() } })
+                add(DesktopTheme.button("Esc").apply { addActionListener { cancelActiveTool() } })
+            }
+            add(leftLbl, BorderLayout.WEST)
+            add(centerStack, BorderLayout.CENTER)
+            add(rightBtns, BorderLayout.EAST)
+        }
+
+        osnapBtn = statusFlagBtn("OSNAP") { classicActions.toggleOsnap() }
+        gridBtn = statusFlagBtn("GRID") { classicActions.toggleGrid() }
+        gsnapBtn = statusFlagBtn("SNAP") { classicActions.toggleGridSnap() }
+        orthoBtn = statusFlagBtn("ORTHO") { classicActions.toggleOrtho() }
+        polarBtn = statusFlagBtn("POLAR") { classicActions.togglePolar() }
+        otrackBtn = statusFlagBtn("OTRACK") { classicActions.toggleOtrack() }
+        lwtBtn = statusFlagBtn("LWT") { classicActions.toggleLineweight() }
+        dynBtn = statusFlagBtn("DYN") { classicActions.toggleDynamicInput() }
+        unitBtn = DesktopTheme.button("mm").apply { addActionListener { openUnitSettings() } }
+
+        val statusRow = JPanel(BorderLayout(8, 0)).apply {
+            DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
+            border = BorderFactory.createEmptyBorder(3, 8, 3, 8)
+            val flags = JPanel(FlowLayout(FlowLayout.LEFT, 3, 0)).apply {
+                DesktopTheme.stylePanel(this, DesktopTheme.BG_PANEL)
+                add(osnapBtn); add(gridBtn); add(gsnapBtn); add(orthoBtn); add(polarBtn)
+                add(otrackBtn); add(lwtBtn); add(dynBtn)
+                add(DesktopTheme.button("DSET").apply { addActionListener { openDraftingSettingsDialog() } })
+                add(unitBtn)
+            }
+            add(promptLabel, BorderLayout.WEST)
+            add(flags, BorderLayout.CENTER)
+            add(coordsLabel, BorderLayout.EAST)
+        }
+
+        bottomBar = JPanel(BorderLayout()).apply {
+            DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
+            border = BorderFactory.createMatteBorder(1, 0, 0, 0, DesktopTheme.BORDER)
+            add(cliHistoryScroll, BorderLayout.NORTH)
+            add(cliInputRow, BorderLayout.CENTER)
+            add(statusRow, BorderLayout.SOUTH)
+        }
+
+        rebuildQuickAccessBar()
+
+        add(topChromePanel, BorderLayout.NORTH)
+        add(leftToolbarsHost, BorderLayout.WEST)
+        add(centerWorkspace, BorderLayout.CENTER)
+        add(rightContainer, BorderLayout.EAST)
         add(bottomBar, BorderLayout.SOUTH)
     }
 
-    private fun setupKeyboardShortcuts() {
-        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(KeyEventDispatcher { e ->
-            if (e.id != KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
-            val textFocused = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner is JTextField
-            val keyName = DesktopDialogs.desktopKeyCodeToName(e.keyCode) ?: return@KeyEventDispatcher false
-            val ctrl = e.isControlDown
-            val shift = e.isShiftDown
-            val alt = e.isAltDown
-            val isFuncOrMod = ctrl || alt || keyName.startsWith("F") || keyName == "ESC"
-            if (textFocused && !isFuncOrMod) return@KeyEventDispatcher false
-            val matched = customization.findMatchingShortcut(keyName, ctrl, shift, alt)
-            if (matched != null) {
-                return@KeyEventDispatcher executeShortcutAction(matched.actionId)
-            }
-            if (ctrl && keyName == "O") {
-                openDrawingDialog()
-                return@KeyEventDispatcher true
-            }
-            false
-        })
+    private fun statusFlagBtn(text: String, onClick: () -> Unit): JButton = DesktopTheme.button(text).apply {
+        font = Font(Font.SANS_SERIF, Font.BOLD, 10)
+        margin = java.awt.Insets(2, 6, 2, 6)
+        addActionListener { onClick() }
     }
 
-    private fun executeShortcutAction(actionId: String): Boolean {
-        when (actionId) {
-            "act:UNDO" -> performUndo()
-            "act:REDO" -> performRedo()
-            "act:SAVE" -> saveDxfDialog()
-            "act:SELECT_ALL" -> selectAllEntities()
-            "act:DESELECT" -> deselectAllEntities()
-            "act:ERASE" -> eraseSelectedEntities()
-            "act:CANCEL" -> {
-                if (isFullScreenCanvas) toggleFullScreenCanvas() else cancelActiveTool()
-            }
-            "act:FINISH" -> finishActiveTool()
-            "act:REPEAT_LAST" -> submitCommand(lastCommandInput)
-            "act:OSNAP" -> { snapSettings = snapSettings.copy(osnapEnabled = !snapSettings.osnapEnabled); refreshStatusFlags() }
-            "act:GRID" -> { snapSettings = snapSettings.copy(gridVisible = !snapSettings.gridVisible); refreshStatusFlags(); canvasPanel.repaint() }
-            "act:ORTHO" -> { snapSettings = snapSettings.copy(orthoMode = !snapSettings.orthoMode); refreshStatusFlags() }
-            "act:GRIDSNAP" -> { snapSettings = snapSettings.copy(gridSnapEnabled = !snapSettings.gridSnapEnabled); refreshStatusFlags() }
-            "act:POLAR" -> { snapSettings = snapSettings.copy(polarTracking = !snapSettings.polarTracking); refreshStatusFlags() }
-            "act:FULLSCREEN" -> toggleFullScreenCanvas()
-            "act:PLOT_PREVIEW" -> DesktopDialogs.showPlotPreviewDialog(this, doc)
-            "act:ZOOM_EXTENTS" -> zoomExtents()
-            "dlg:LAYERS" -> openLayerManager()
-            "dlg:DSETTINGS" -> openDraftingSettings()
-            "dlg:TEXTSTYLE" -> openTextStyleManager()
-            "dlg:DIMSTYLE" -> openDimensionStyleManager()
-            "dlg:UNITS" -> openUnitSettings()
-            "dlg:CUSTOMIZE" -> openCustomizeWorkspace()
-            else -> {
-                if (actionId.startsWith("tool:")) {
-                    submitCommand(actionId.substringAfterLast(':'))
-                } else if (actionId.startsWith("macro:")) {
-                    submitCommand(actionId.removePrefix("macro:"))
-                } else {
-                    return false
-                }
-            }
-        }
-        return true
-    }
-
-    private fun rebuildCustomizedToolbars() {
+    private fun rebuildQuickAccessBar() {
         quickAccessPanel.removeAll()
         quickAccessPanel.isVisible = customization.showQuickAccessBar
         if (customization.showQuickAccessBar) {
@@ -646,70 +775,236 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 })
             }
         }
-
-        railPanel.removeAll()
-        fun addSection(title: String) {
-            railPanel.add(DesktopTheme.label(title, muted = true, bold = true).apply {
-                font = font.deriveFont(10f)
-            })
-        }
-        addSection("NAVIGATION")
-        railPanel.add(DesktopTheme.button("Select").apply { addActionListener { setActiveTool(ActiveTool.Select, "SELECT: Click object or drag Window/Crossing box") } })
-        railPanel.add(DesktopTheme.button("Pan").apply { addActionListener { setActiveTool(ActiveTool.Pan, "PAN: Drag canvas") } })
-
-        val drawPrefs = customization.orderedToolsForCategory("DRAW")
-        if (drawPrefs.isNotEmpty()) {
-            addSection("DRAW")
-            drawPrefs.forEach { pref ->
-                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
-                    addActionListener { submitCommand(pref.commandTrigger) }
-                })
-            }
-        }
-        val modPrefs = customization.orderedToolsForCategory("MODIFY")
-        if (modPrefs.isNotEmpty()) {
-            addSection("MODIFY")
-            modPrefs.forEach { pref ->
-                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
-                    addActionListener { submitCommand(pref.commandTrigger) }
-                })
-            }
-        }
-        val dimPrefs = customization.orderedToolsForCategory("DIMENSION")
-        if (dimPrefs.isNotEmpty()) {
-            addSection("DIMENSION")
-            dimPrefs.forEach { pref ->
-                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
-                    addActionListener { submitCommand(pref.commandTrigger) }
-                })
-            }
-        }
-        val measPrefs = customization.orderedToolsForCategory("MEASURE")
-        if (measPrefs.isNotEmpty()) {
-            addSection("MEASURE")
-            measPrefs.forEach { pref ->
-                railPanel.add(DesktopTheme.button(pref.effectiveLabel).apply {
-                    addActionListener { submitCommand(pref.commandTrigger) }
-                })
-            }
-        }
         quickAccessPanel.revalidate()
         quickAccessPanel.repaint()
-        railPanel.revalidate()
-        railPanel.repaint()
+    }
+
+    private fun rebuildLeftToolbars() {
+        leftToolbarsHost.removeAll()
+        leftToolbarsHost.layout = java.awt.GridLayout(1, 2, 0, 0)
+        leftToolbarsHost.add(
+            DesktopClassicChrome.buildVerticalDrawColumn(
+                customization = customization,
+                collapsed = drawToolbarCollapsed,
+                onToggleCollapse = { classicActions.toggleDrawToolbar() },
+                actions = classicActions
+            )
+        )
+        leftToolbarsHost.add(
+            DesktopClassicChrome.buildVerticalModifyColumn(
+                customization = customization,
+                collapsed = modifyToolbarCollapsed,
+                onToggleCollapse = { classicActions.toggleModifyToolbar() },
+                actions = classicActions
+            )
+        )
+        leftToolbarsHost.revalidate()
+        leftToolbarsHost.repaint()
+    }
+
+    private fun rebuildRightDimToolbar() {
+        rightDimToolbarHost.removeAll()
+        rightDimToolbarHost.add(
+            DesktopClassicChrome.buildRightDimensionToolbar(
+                collapsed = dimToolbarCollapsed,
+                onToggleCollapse = { classicActions.toggleDimensionToolbar() },
+                actions = classicActions
+            ),
+            BorderLayout.CENTER
+        )
+        rightDimToolbarHost.revalidate()
+        rightDimToolbarHost.repaint()
+    }
+
+    private fun setupKeyboardShortcuts() {
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(KeyEventDispatcher { e ->
+            if (e.id != KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
+            val ownerComp = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+            val textFocused = ownerComp is JTextField || ownerComp is javax.swing.JTextArea
+            val keyName = DesktopDialogs.desktopKeyCodeToName(e.keyCode) ?: return@KeyEventDispatcher false
+            val ctrl = e.isControlDown
+            val shift = e.isShiftDown
+            val alt = e.isAltDown
+            val isFuncOrMod = ctrl || alt || keyName.startsWith("F") || keyName == "ESC"
+            if (textFocused && !isFuncOrMod) return@KeyEventDispatcher false
+
+            if (ctrl && keyName == "X") { cutSelection(); return@KeyEventDispatcher true }
+            if (ctrl && keyName == "C") { copySelection(); return@KeyEventDispatcher true }
+            if (ctrl && keyName == "V") { pasteSelection(); return@KeyEventDispatcher true }
+            if (ctrl && keyName == "O") { openDrawingDialog(); return@KeyEventDispatcher true }
+
+            val matched = customization.findMatchingShortcut(keyName, ctrl, shift, alt)
+            if (matched != null) {
+                return@KeyEventDispatcher executeShortcutAction(matched.actionId)
+            }
+            false
+        })
+    }
+
+    private fun executeShortcutAction(actionId: String): Boolean {
+        when (actionId) {
+            "act:UNDO" -> performUndo()
+            "act:REDO" -> performRedo()
+            "act:SAVE" -> saveDrawingDialog(false)
+            "act:SELECT_ALL" -> selectAllEntities()
+            "act:DESELECT" -> deselectAllEntities()
+            "act:ERASE" -> eraseSelectedEntities()
+            "act:CUT_CLIP" -> cutSelection()
+            "act:COPY_CLIP" -> copySelection()
+            "act:PASTE_CLIP" -> pasteSelection()
+            "act:CANCEL" -> if (isFullScreenCanvas) toggleFullScreenCanvas() else cancelActiveTool()
+            "act:FINISH" -> finishActiveTool()
+            "act:REPEAT_LAST" -> submitCommand(lastCommandInput)
+            "act:OSNAP" -> classicActions.toggleOsnap()
+            "act:GRID" -> classicActions.toggleGrid()
+            "act:ORTHO" -> classicActions.toggleOrtho()
+            "act:GRIDSNAP" -> classicActions.toggleGridSnap()
+            "act:POLAR" -> classicActions.togglePolar()
+            "act:OTRACK" -> classicActions.toggleOtrack()
+            "act:LWT" -> classicActions.toggleLineweight()
+            "act:FULLSCREEN" -> toggleFullScreenCanvas()
+            "act:PLOT_PREVIEW" -> DesktopDialogs.showPlotPreviewDialog(this, doc)
+            "act:ZOOM_EXTENTS" -> zoomExtents()
+            "dlg:LAYERS" -> openLayerManager()
+            "dlg:DSETTINGS" -> openDraftingSettingsDialog()
+            "dlg:TEXTSTYLE" -> openTextStyleManager()
+            "dlg:DIMSTYLE" -> openDimensionStyleManager()
+            "dlg:UNITS" -> openUnitSettings()
+            "dlg:CUSTOMIZE" -> openCustomizeWorkspace()
+            "dlg:BLOCKS" -> classicActions.openBlocksManager()
+            "dlg:EXPLORER" -> classicActions.openExplorerPanel()
+            "dlg:DESIGNPROPS" -> classicActions.openDesignPropsPanel()
+            else -> {
+                if (actionId.startsWith("tool:")) submitCommand(actionId.substringAfterLast(':'))
+                else if (actionId.startsWith("macro:")) submitCommand(actionId.removePrefix("macro:"))
+                else return false
+            }
+        }
+        return true
     }
 
     private fun toggleFullScreenCanvas() {
         isFullScreenCanvas = !isFullScreenCanvas
-        topToolbar.isVisible = !isFullScreenCanvas
-        leftToolRail.isVisible = !isFullScreenCanvas
-        rightInspector.isVisible = !isFullScreenCanvas
+        topChromePanel.isVisible = !isFullScreenCanvas
+        leftToolbarsHost.isVisible = !isFullScreenCanvas
+        rightDimToolbarHost.isVisible = !isFullScreenCanvas
+        inspectorPanel.isVisible = !isFullScreenCanvas && !inspectorCollapsed
         bottomBar.isVisible = !isFullScreenCanvas
         jMenuBar?.isVisible = !isFullScreenCanvas
         fullScreenExitFloat.isVisible = isFullScreenCanvas
         extendedState = if (isFullScreenCanvas) Frame.MAXIMIZED_BOTH else Frame.NORMAL
         revalidate()
         repaint()
+    }
+
+    private fun copySelection() {
+        val selected = doc.entities.filter { it.isSelected }
+        if (selected.isEmpty()) {
+            appendCommandLog("COPYCLIP: Select objects first.")
+            return
+        }
+        clipboardEntities = selected.map { it.copyCommon(isSelected = false) }
+        appendCommandLog("Copied ${clipboardEntities.size} object(s) to clipboard.")
+    }
+
+    private fun cutSelection() {
+        val locked = LayerManagerService.lockedLayerNames(doc)
+        val selected = doc.entities.filter { it.isSelected && it.layerName !in locked }
+        if (selected.isEmpty()) {
+            appendCommandLog("CUTCLIP: Select unlocked objects first.")
+            return
+        }
+        clipboardEntities = selected.map { it.copyCommon(isSelected = false) }
+        val ids = selected.map { it.id }.toSet()
+        applyDocumentChange("CUTCLIP") { cur -> cur.copy(entities = cur.entities.filterNot { it.id in ids }, isDirty = true) }
+        appendCommandLog("Cut ${clipboardEntities.size} object(s).")
+    }
+
+    private fun pasteSelection() {
+        if (clipboardEntities.isEmpty()) {
+            appendCommandLog("PASTECLIP: Clipboard is empty.")
+            return
+        }
+        applyDocumentChange("PASTECLIP") { cur ->
+            val pasted = clipboardEntities.map {
+                GeometryOperations.translate(it, Vec2(10.0, 10.0), newId = true).copyCommon(isSelected = true)
+            }
+            val cleared = cur.entities.map { if (it.isSelected) it.copyCommon(isSelected = false) else it }
+            cur.copy(entities = cleared + pasted, isDirty = true)
+        }
+        appendCommandLog("Pasted ${clipboardEntities.size} object(s).")
+    }
+
+    private fun createBlockDefinitionFromSelection(name: String) {
+        val selected = doc.entities.filter { it.isSelected }
+        if (selected.isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Select one or more entities first before defining a Block.", "Create Block", JOptionPane.WARNING_MESSAGE)
+            return
+        }
+        val bp = GeometryEngine.boundsOfAll(selected, doc.blocks).center
+        val blk = CadBlockDefinition(name = name, basePoint = bp, entities = selected.map { it.copyCommon(isSelected = false) })
+        applyDocumentChange("BLOCK $name") { cur ->
+            cur.copy(blocks = cur.blocks + (name to blk), isDirty = true)
+        }
+        appendCommandLog("Defined block '$name' (${selected.size} objects).")
+    }
+
+    private fun promptInsertBlock(defaultName: String? = null) {
+        val inp = DesktopDialogs.showInsertBlockDialog(
+            owner = this,
+            doc = doc,
+            defaultBlockName = defaultName ?: toolConfig.insertBlockName,
+            defaultScale = toolConfig.insertScale,
+            defaultRotation = toolConfig.insertRotationDeg
+        ) ?: return
+        toolConfig = toolConfig.copy(insertBlockName = inp.blockName, insertScale = inp.scale, insertRotationDeg = inp.rotationDeg)
+        setActiveTool(ActiveTool.Draw(DrawTool.INSERT), "INSERT '${inp.blockName}': Click insertion point on canvas")
+    }
+
+    private fun deleteBlockDefinition(name: String) {
+        if (name !in doc.blocks) return
+        applyDocumentChange("Delete Block $name") { cur ->
+            cur.copy(
+                blocks = cur.blocks - name,
+                entities = cur.entities.filterNot { it is CadBlockReference && it.blockName == name },
+                isDirty = true
+            )
+        }
+        appendCommandLog("Deleted block '$name'.")
+    }
+
+    private fun switchToLayout(layoutId: String) {
+        doc = doc.copy(activeLayoutId = layoutId)
+        refreshAllPanels()
+        zoomExtents()
+    }
+
+    private fun createPaperLayout() {
+        val idx = doc.layouts.count { !it.isModelSpace } + 1
+        val lay = CadLayout(name = "Layout $idx", isModelSpace = false)
+        applyDocumentChange("Add Layout $idx") { cur ->
+            cur.copy(layouts = cur.layouts + lay, activeLayoutId = lay.id, isDirty = true)
+        }
+        zoomExtents()
+    }
+
+    private fun renameCurrentPaperLayout() {
+        val active = doc.activeLayout
+        if (active.isModelSpace) return
+        val next = JOptionPane.showInputDialog(this, "Layout Name:", active.name)?.trim() ?: return
+        if (next.isEmpty()) return
+        applyDocumentChange("Rename Layout") { cur ->
+            cur.copy(layouts = cur.layouts.map { if (it.id == active.id) it.copy(name = next) else it }, isDirty = true)
+        }
+    }
+
+    private fun deleteCurrentPaperLayout() {
+        val active = doc.activeLayout
+        if (active.isModelSpace) return
+        applyDocumentChange("Delete Layout") { cur ->
+            cur.copy(layouts = cur.layouts.filterNot { it.id == active.id }, activeLayoutId = "model", isDirty = true)
+        }
+        zoomExtents()
     }
 
     private fun handleModifyToolSelect(tool: ModifyTool) {
@@ -738,6 +1033,10 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 else -> Unit
             }
         } else {
+            if (tool == ModifyTool.LENGTHEN) {
+                val input = JOptionPane.showInputDialog(this, "Lengthen delta (+/-):", toolConfig.lengthenDelta.toString())
+                input?.toDoubleOrNull()?.let { toolConfig = toolConfig.copy(lengthenDelta = it) }
+            }
             setActiveTool(ActiveTool.Modify(tool), "${tool.commandName}: Click canvas to apply")
         }
     }
@@ -755,16 +1054,17 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                     else -> e
                 }
             })
-            refreshPropertiesPanel()
+            refreshAllPanels()
             val count = doc.entities.count { it.isSelected }
             promptLabel.text = if (count > 0) "$count entity selected" else "Ready"
             canvasPanel.repaint()
             return
         }
 
-        if (activeTool == ActiveTool.Draw(DrawTool.TEXT)) {
-            val input = DesktopDialogs.showPlaceTextDialog(this, doc) ?: return
-            applyDocumentChange("TEXT") { cur ->
+        if (activeTool == ActiveTool.Draw(DrawTool.TEXT) || activeTool == ActiveTool.Draw(DrawTool.MTEXT)) {
+            val isMt = activeTool == ActiveTool.Draw(DrawTool.MTEXT)
+            val input = DesktopDialogs.showPlaceTextDialog(this, doc, isMultilineDefault = isMt) ?: return
+            applyDocumentChange(if (input.isMultiline) "MTEXT" else "TEXT") { cur ->
                 cur.copy(
                     entities = cur.entities + CadText(
                         layerName = cur.currentLayerName,
@@ -773,12 +1073,35 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                         height = input.height,
                         rotationDeg = input.rotationDeg,
                         textStyleName = input.styleName,
-                        alignment = input.alignment
+                        alignment = input.alignment,
+                        isMultiline = input.isMultiline
                     ),
                     isDirty = true
                 )
             }
-            setActiveTool(ActiveTool.Select, "Text placed")
+            setActiveTool(ActiveTool.Select, "Placed ${if (input.isMultiline) "multiline " else ""}text")
+            return
+        }
+
+        if (activeTool == ActiveTool.Draw(DrawTool.INSERT)) {
+            val blkName = toolConfig.insertBlockName.takeIf { it in doc.blocks } ?: doc.blocks.keys.firstOrNull()
+            if (blkName == null) {
+                JOptionPane.showMessageDialog(this, "No blocks defined yet.", "Insert Block", JOptionPane.WARNING_MESSAGE)
+                setActiveTool(ActiveTool.Select, "Ready")
+                return
+            }
+            applyDocumentChange("INSERT $blkName") { cur ->
+                val ref = CadBlockReference(
+                    layerName = cur.currentLayerName,
+                    blockName = blkName,
+                    insertionPoint = pt,
+                    scaleX = toolConfig.insertScale,
+                    scaleY = toolConfig.insertScale,
+                    rotationDeg = toolConfig.insertRotationDeg
+                )
+                cur.copy(entities = cur.entities + ref, isDirty = true)
+            }
+            setActiveTool(ActiveTool.Select, "Inserted block '$blkName'")
             return
         }
 
@@ -796,17 +1119,16 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             spatialIndex = spatialIndex
         )
         session = outcome.nextSession
-        promptLabel.text = outcome.measurement?.let { m ->
-            "${m.title}: ${m.primaryValue} (${m.secondaryDetails})"
-        } ?: outcome.promptMessage
+        val msg = outcome.measurement?.let { m -> "${m.title}: ${m.primaryValue} (${m.secondaryDetails})" } ?: outcome.promptMessage
+        promptLabel.text = msg
+        appendCommandLog(msg)
         outcome.updatedDocument?.let { nextDoc ->
             if (outcome.shouldCommitHistory) {
                 undoManager.record(snapshotBefore, outcome.historyLabel ?: activeTool.displayName)
             }
             doc = nextDoc
             rebuildIndex()
-            refreshLayerUi()
-            refreshPropertiesPanel()
+            refreshAllPanels()
         }
         if (outcome.resetToSelect) {
             activeTool = ActiveTool.Select
@@ -816,6 +1138,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     }
 
     private fun submitCommand(raw: String) {
+        if (raw.isNotBlank()) appendCommandLog("> $raw")
         val steps = CommandProcessor.expandMacroSteps(raw, customization)
         for (step in steps) {
             executeSingleCommandStep(step)
@@ -825,7 +1148,35 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
     private fun executeSingleCommandStep(raw: String) {
         when (val parsed = CommandProcessor.parse(raw, session.collectedPoints.lastOrNull())) {
             is ParsedCliInput.SwitchTool -> {
-                if (parsed.tool is ActiveTool.Modify && parsed.tool.tool.isImmediateAction) {
+                if (parsed.tool is ActiveTool.Draw) {
+                    when (parsed.tool.tool) {
+                        DrawTool.BLOCK -> {
+                            val name = JOptionPane.showInputDialog(this, "Block Name:", "BLOCK_${doc.blocks.size + 1}")?.trim()
+                            if (!name.isNullOrEmpty()) createBlockDefinitionFromSelection(name)
+                            return
+                        }
+                        DrawTool.INSERT -> { promptInsertBlock(); return }
+                        DrawTool.HATCH -> {
+                            val hc = DesktopDialogs.showHatchConfigDialog(
+                                this, toolConfig.hatchPatternName, toolConfig.hatchScale, toolConfig.hatchAngleDeg, toolConfig.hatchSolidFill
+                            )
+                            if (hc != null) {
+                                toolConfig = toolConfig.copy(
+                                    hatchPatternName = hc.patternName,
+                                    hatchScale = hc.scale,
+                                    hatchAngleDeg = hc.angleDeg,
+                                    hatchSolidFill = hc.solidFill
+                                )
+                            }
+                        }
+                        DrawTool.MULTILINE -> {
+                            val w = JOptionPane.showInputDialog(this, "Multiline Width:", toolConfig.multilineWidth.toString())
+                            w?.toDoubleOrNull()?.coerceIn(0.5, 500.0)?.let { toolConfig = toolConfig.copy(multilineWidth = it) }
+                        }
+                        else -> Unit
+                    }
+                }
+                if (parsed.tool is ActiveTool.Modify) {
                     handleModifyToolSelect(parsed.tool.tool)
                 } else {
                     setActiveTool(parsed.tool, parsed.promptMessage)
@@ -844,41 +1195,51 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             ParsedCliInput.ClosePolyline -> closeActivePolyline()
             ParsedCliInput.CancelTool -> cancelActiveTool()
             is ParsedCliInput.ZoomCommand -> when (parsed.mode) {
-                "PREVIOUS" -> { viewport = viewport.zoomPrevious(); canvasPanel.repaint() }
+                "PREVIOUS" -> classicActions.zoomPrevious()
                 else -> zoomExtents()
             }
             is ParsedCliInput.ToggleFlag -> {
                 when (parsed.flag) {
-                    "ORTHO" -> snapSettings = snapSettings.copy(orthoMode = !snapSettings.orthoMode)
-                    "GRID" -> snapSettings = snapSettings.copy(gridVisible = !snapSettings.gridVisible)
-                    "OSNAP" -> snapSettings = snapSettings.copy(osnapEnabled = !snapSettings.osnapEnabled)
-                    "POLAR" -> snapSettings = snapSettings.copy(polarTracking = !snapSettings.polarTracking)
+                    "ORTHO" -> classicActions.toggleOrtho()
+                    "GRID" -> classicActions.toggleGrid()
+                    "OSNAP" -> classicActions.toggleOsnap()
+                    "POLAR" -> classicActions.togglePolar()
+                    "OTRACK" -> classicActions.toggleOtrack()
+                    "LWT" -> classicActions.toggleLineweight()
                 }
-                refreshStatusFlags()
-                canvasPanel.repaint()
             }
             ParsedCliInput.SelectAll -> selectAllEntities()
             ParsedCliInput.DeselectAll -> deselectAllEntities()
-            ParsedCliInput.SaveDrawing -> saveDxfDialog()
+            ParsedCliInput.SaveDrawing -> saveDrawingDialog(false)
             ParsedCliInput.OpenLayers -> openLayerManager()
             is ParsedCliInput.OpenDialog -> when (parsed.kind) {
                 "LAYER" -> openLayerManager()
                 "TEXTSTYLE" -> openTextStyleManager()
                 "DIMSTYLE" -> openDimensionStyleManager()
                 "UNITS" -> openUnitSettings()
-                "DSETTINGS" -> openDraftingSettings()
+                "DSETTINGS" -> openDraftingSettingsDialog()
                 "CUSTOMIZE" -> openCustomizeWorkspace()
+                "BLOCKS" -> classicActions.openBlocksManager()
+                "EXPLORER" -> classicActions.openExplorerPanel()
+                "DESIGNPROPS" -> classicActions.openDesignPropsPanel()
+                "CUT_CLIP" -> cutSelection()
+                "COPY_CLIP" -> copySelection()
+                "PASTE_CLIP" -> pasteSelection()
                 "PREVIEW" -> DesktopDialogs.showPlotPreviewDialog(this, doc)
                 "FULLSCREEN" -> toggleFullScreenCanvas()
-                "PROPERTIES" -> rightInspector.selectedIndex = 0
+                "PROPERTIES" -> {
+                    inspectorCollapsed = false
+                    inspectorPanel.isVisible = true
+                    inspectorPanel.selectTab(1)
+                }
             }
-            is ParsedCliInput.UndoCommand -> { repeat(parsed.steps) { performUndo() } }
-            is ParsedCliInput.RedoCommand -> { repeat(parsed.steps) { performRedo() } }
-            ParsedCliInput.Help -> JOptionPane.showMessageDialog(
-                this,
-                "Commands: L (Line), PL (Polyline), REC, C (Circle), A (Arc), T (Text), M, CO, RO, MI, O, TR, EX, F, CHA, SC, DLI, DAL, DRA, DDI, LA (Layer), ST (Text Style), DST (Dim Style), UN (Units), DS (OSNAP/Grid), CUI (Customize), PRE (Plot Preview), FS (Full Screen), U (Undo), REDO, ZE"
-            )
-            is ParsedCliInput.Unknown -> promptLabel.text = "Unknown command '${parsed.raw}'. Try HELP or ESC."
+            is ParsedCliInput.UndoCommand -> repeat(parsed.steps) { performUndo() }
+            is ParsedCliInput.RedoCommand -> repeat(parsed.steps) { performRedo() }
+            ParsedCliInput.Help -> showHelpDialog()
+            is ParsedCliInput.Unknown -> {
+                promptLabel.text = "Unknown command '${parsed.raw}'. Type HELP."
+                appendCommandLog("Unknown command '${parsed.raw}'.")
+            }
         }
     }
 
@@ -890,30 +1251,53 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                     cur.copy(entities = cur.entities + CadPolyline(layerName = cur.currentLayerName, points = pts, isClosed = false), isDirty = true)
                 }
             }
+            ActiveTool.Draw(DrawTool.MULTILINE) -> if (pts.size >= 2) {
+                applyDocumentChange("MLINE") { cur ->
+                    cur.copy(entities = cur.entities + CadMultiline(layerName = cur.currentLayerName, points = pts, width = toolConfig.multilineWidth, isClosed = false), isDirty = true)
+                }
+            }
+            ActiveTool.Draw(DrawTool.HATCH) -> if (pts.size >= 3) {
+                applyDocumentChange("HATCH") { cur ->
+                    cur.copy(
+                        entities = cur.entities + CadHatch(
+                            layerName = cur.currentLayerName,
+                            boundary = pts,
+                            patternName = if (toolConfig.hatchSolidFill) "SOLID" else toolConfig.hatchPatternName,
+                            scale = toolConfig.hatchScale,
+                            angleDeg = toolConfig.hatchAngleDeg,
+                            solidFill = toolConfig.hatchSolidFill
+                        ),
+                        isDirty = true
+                    )
+                }
+            }
             ActiveTool.Draw(DrawTool.SPLINE) -> if (pts.size >= 3) {
                 applyDocumentChange("SPLINE") { cur ->
                     cur.copy(entities = cur.entities + CadSpline(layerName = cur.currentLayerName, controlPoints = pts), isDirty = true)
                 }
             }
+            ActiveTool.Modify(ModifyTool.ALIGN) -> if (pts.size >= 2 && doc.entities.any { it.isSelected }) {
+                val locked = LayerManagerService.lockedLayerNames(doc)
+                val delta = pts[1] - pts[0]
+                applyDocumentChange("ALIGN") { cur ->
+                    val updated = GeometryOperations.updateAssociativeDimensions(
+                        cur.entities.map { if (it.isSelected && it.layerName !in locked) GeometryOperations.translate(it, delta, newId = false) else it }
+                    )
+                    cur.copy(entities = updated, isDirty = true)
+                }
+            }
             ActiveTool.Dimensioning,
             ActiveTool.Dimension(DimensionType.LINEAR),
             ActiveTool.Dimension(DimensionType.ALIGNED) -> if (pts.size >= 2) {
-                val p1 = pts[0]
-                val p2 = pts[1]
+                val p1 = pts[0]; val p2 = pts[1]
                 val prefType = (activeTool as? ActiveTool.Dimension)?.type ?: DimensionType.ALIGNED
-                val measurement = com.example.cad.engine.CadDimensioningEngine.measurePointsDistance(p1, p2, doc)
-                val dim = com.example.cad.engine.CadDimensioningEngine.buildDimensionEntity(
-                    p1 = p1,
-                    p2 = p2,
-                    placementPt = null,
-                    doc = doc,
-                    preferredType = prefType,
-                    sourceEntityId = session.targetEntityIds.firstOrNull()
+                val measurement = CadDimensioningEngine.measurePointsDistance(p1, p2, doc)
+                val dim = CadDimensioningEngine.buildDimensionEntity(
+                    p1 = p1, p2 = p2, placementPt = null, doc = doc,
+                    preferredType = prefType, sourceEntityId = session.targetEntityIds.firstOrNull()
                 )
-                applyDocumentChange("DIM") { cur ->
-                    cur.copy(entities = cur.entities + dim, isDirty = true)
-                }
-                setActiveTool(ActiveTool.Select, "Dimension placed: ${measurement.formattedLength} (${measurement.formattedDetails})")
+                applyDocumentChange("DIM") { cur -> cur.copy(entities = cur.entities + dim, isDirty = true) }
+                setActiveTool(ActiveTool.Select, "Dimension placed: ${measurement.formattedLength}")
                 return
             }
             else -> Unit
@@ -928,6 +1312,11 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 cur.copy(entities = cur.entities + CadPolyline(layerName = cur.currentLayerName, points = pts, isClosed = true), isDirty = true)
             }
             setActiveTool(ActiveTool.Select, "Closed polyline created")
+        } else if (activeTool == ActiveTool.Draw(DrawTool.MULTILINE) && pts.size >= 3) {
+            applyDocumentChange("MLINE CLOSE") { cur ->
+                cur.copy(entities = cur.entities + CadMultiline(layerName = cur.currentLayerName, points = pts, width = toolConfig.multilineWidth, isClosed = true), isDirty = true)
+            }
+            setActiveTool(ActiveTool.Select, "Closed multiline created")
         }
     }
 
@@ -951,6 +1340,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             else -> Unit
         }
         promptLabel.text = msg
+        appendCommandLog(msg)
         canvasPanel.repaint()
     }
 
@@ -968,8 +1358,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         )
     }
 
-    private fun visibleLayerSet(): Set<String> =
-        LayerManagerService.visibleLayerNames(doc)
+    private fun visibleLayerSet(): Set<String> = LayerManagerService.visibleLayerNames(doc)
 
     private fun findSelectedGripAt(wp: Vec2): Pair<String, Int>? {
         val tol = max(1.0, 12.0 / viewport.zoom)
@@ -991,20 +1380,20 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
                 else -> if (e.isSelected) e.copyCommon(isSelected = false) else e
             }
         })
-        refreshPropertiesPanel()
+        refreshAllPanels()
         promptLabel.text = "${doc.entities.count { it.isSelected }} entity selected"
     }
 
     private fun selectAllEntities() {
         val vis = visibleLayerSet()
         doc = doc.copy(entities = doc.entities.map { if (it.layerName in vis) it.copyCommon(isSelected = true) else it })
-        refreshPropertiesPanel()
+        refreshAllPanels()
         canvasPanel.repaint()
     }
 
     private fun deselectAllEntities() {
         doc = doc.copy(entities = doc.entities.map { if (it.isSelected) it.copyCommon(isSelected = false) else it })
-        refreshPropertiesPanel()
+        refreshAllPanels()
         canvasPanel.repaint()
     }
 
@@ -1023,8 +1412,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         undoManager.record(doc, label)
         doc = next
         rebuildIndex()
-        refreshLayerUi()
-        refreshPropertiesPanel()
+        refreshAllPanels()
         canvasPanel.repaint()
     }
 
@@ -1032,9 +1420,9 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         val res = undoManager.undo(doc) ?: run { promptLabel.text = "Nothing to undo"; return }
         doc = res.document
         rebuildIndex()
-        refreshLayerUi()
-        refreshPropertiesPanel()
+        refreshAllPanels()
         promptLabel.text = "Undid: ${res.actionLabel}"
+        appendCommandLog("Undid: ${res.actionLabel}")
         canvasPanel.repaint()
     }
 
@@ -1042,9 +1430,9 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         val res = undoManager.redo(doc) ?: run { promptLabel.text = "Nothing to redo"; return }
         doc = res.document
         rebuildIndex()
-        refreshLayerUi()
-        refreshPropertiesPanel()
+        refreshAllPanels()
         promptLabel.text = "Redid: ${res.actionLabel}"
+        appendCommandLog("Redid: ${res.actionLabel}")
         canvasPanel.repaint()
     }
 
@@ -1054,11 +1442,10 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         session = ToolSession()
         activeTool = ActiveTool.Select
         rebuildIndex()
-        refreshLayerUi()
-        refreshPropertiesPanel()
+        refreshAllPanels()
         refreshStatusFlags()
         zoomExtents()
-        title = "MOBILE CAD — ${doc.name}"
+        appendCommandLog("Loaded '${newDoc.name}' (${newDoc.entities.size} entities).")
     }
 
     private fun rebuildIndex() {
@@ -1088,140 +1475,52 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         styleFlag(gsnapBtn, snapSettings.gridSnapEnabled)
         styleFlag(orthoBtn, snapSettings.orthoMode)
         styleFlag(polarBtn, snapSettings.polarTracking)
+        styleFlag(otrackBtn, snapSettings.osnapTrackingEnabled)
+        styleFlag(lwtBtn, snapSettings.showLineweights)
+        styleFlag(dynBtn, snapSettings.dynamicInput)
         unitBtn.text = "${doc.units.shortLabel} (${doc.unitFormat.label})"
     }
 
-    private fun refreshLayerUi() {
+    private fun refreshAllPanels() {
+        val dirtyMark = if (doc.isDirty) "*" else ""
+        title = "CAD MASTER | ${doc.name}$dirtyMark"
+        titleStripDocLabel.text = "CAD MASTER | ${doc.name}$dirtyMark"
+        titleStripMetaLabel.text = "Space: ${doc.activeLayout.name}  •  Layer: ${doc.currentLayerName}  •  Entities: ${doc.entities.size}"
+
         layerComboModel.removeAllElements()
-        layerSideModel.clear()
-        doc.layers.forEach {
-            layerComboModel.addElement(it.name)
-            layerSideModel.addElement(it.name)
-        }
+        doc.layers.forEach { layerComboModel.addElement(it.name) }
         layerComboModel.selectedItem = doc.currentLayerName
+
+        inspectorPanel.refresh(doc, doc.entities.filter { it.isSelected })
+        DesktopClassicChrome.populateLayoutTabsBar(layoutTabsPanel, doc, classicActions)
     }
 
-    private fun refreshPropertiesPanel() {
-        propsBody.removeAll()
-        propsBody.layout = BoxLayoutCompat(propsBody)
-        val selected = doc.entities.filter { it.isSelected }
-        if (selected.isEmpty()) {
-            propsBody.add(DesktopTheme.label("No object selected.", muted = true))
-            propsBody.add(DesktopTheme.label("Click any object or drag a box to inspect/edit properties.", muted = true))
-        } else {
-            propsBody.add(DesktopTheme.label("Selected Objects: ${selected.size}", bold = true).apply {
-                foreground = DesktopTheme.ACCENT_CYAN
-            })
-            val layerCombo = DesktopTheme.comboBox(doc.layers.map { it.name }.toTypedArray(), selected.first().layerName)
-            layerCombo.addActionListener {
-                val targetLayer = layerCombo.selectedItem as? String ?: return@addActionListener
-                applyDocumentChange("Change Layer") { cur ->
-                    cur.copy(entities = cur.entities.map { if (it.isSelected) it.copyCommon(layerName = targetLayer) else it }, isDirty = true)
-                }
-            }
-            propsBody.add(DesktopTheme.label("Layer:", muted = true))
-            propsBody.add(layerCombo)
+    private fun appendCommandLog(line: String) {
+        if (line.isBlank()) return
+        val existing = commandHistoryArea.text
+        val nextLines = (existing.lines().filter { it.isNotEmpty() } + line).takeLast(60)
+        commandHistoryArea.text = nextLines.joinToString("\n")
+        commandHistoryArea.caretPosition = commandHistoryArea.document.length
+    }
 
-            val ltCombo = DesktopTheme.comboBox(CadLineType.entries.toTypedArray(), selected.first().lineType ?: CadLineType.CONTINUOUS)
-            ltCombo.addActionListener {
-                val lt = ltCombo.selectedItem as? CadLineType ?: return@addActionListener
-                applyDocumentChange("Change Linetype") { cur ->
-                    cur.copy(entities = cur.entities.map { if (it.isSelected) it.copyCommon(lineType = lt) else it }, isDirty = true)
-                }
-            }
-            propsBody.add(DesktopTheme.label("Linetype Override:", muted = true))
-            propsBody.add(ltCombo)
-
-            val lwChoices = arrayOf(0.09f, 0.15f, 0.25f, 0.35f, 0.50f, 0.70f, 1.00f)
-            val lwCombo = DesktopTheme.comboBox(lwChoices, selected.first().lineWeightMm ?: 0.25f)
-            lwCombo.addActionListener {
-                val lw = lwCombo.selectedItem as? Float ?: return@addActionListener
-                applyDocumentChange("Change Lineweight") { cur ->
-                    cur.copy(entities = cur.entities.map { if (it.isSelected) it.copyCommon(lineWeightMm = lw) else it }, isDirty = true)
-                }
-            }
-            propsBody.add(DesktopTheme.label("Lineweight (mm):", muted = true))
-            propsBody.add(lwCombo)
-
-            val colorRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 4)).apply {
-                DesktopTheme.stylePanel(this)
-                add(DesktopTheme.button("ByLayer").apply {
-                    addActionListener {
-                        applyDocumentChange("Color ByLayer") { cur ->
-                            cur.copy(entities = cur.entities.map { if (it.isSelected) it.copyCommon(colorArgb = null) else it }, isDirty = true)
-                        }
-                    }
-                })
-                AciColors.presetSwatches.take(6).forEach { (_, argb) ->
-                    add(JButton(" ").apply {
-                        preferredSize = Dimension(20, 20)
-                        background = Color(argb and 0xFFFFFF)
-                        addActionListener {
-                            applyDocumentChange("Change Color") { cur ->
-                                cur.copy(entities = cur.entities.map { if (it.isSelected) it.copyCommon(colorArgb = argb) else it }, isDirty = true)
-                            }
-                        }
-                    })
-                }
-            }
-            propsBody.add(DesktopTheme.label("Color Override:", muted = true))
-            propsBody.add(colorRow)
-
-            if (selected.size == 1) {
-                val single = selected.first()
-                propsBody.add(DesktopTheme.label("Type: ${single::class.simpleName}", bold = true))
-                when (single) {
-                    is CadLine -> {
-                        propsBody.add(DesktopTheme.label("Length: ${CadFormatter.formatLength(single.start.distanceTo(single.end), doc.units, doc.unitFormat)}"))
-                    }
-                    is CadCircle -> {
-                        val rField = DesktopTheme.textField(single.radius.toString(), 8)
-                        propsBody.add(DesktopTheme.label("Radius:"))
-                        propsBody.add(rField)
-                        propsBody.add(DesktopTheme.button("Update Radius", accent = true).apply {
-                            addActionListener {
-                                val nr = rField.text.toDoubleOrNull()?.coerceAtLeast(0.05) ?: return@addActionListener
-                                applyDocumentChange("Edit Radius") { cur ->
-                                    cur.copy(entities = cur.entities.map { if (it.id == single.id && it is CadCircle) it.copy(radius = nr) else it }, isDirty = true)
-                                }
-                            }
-                        })
-                    }
-                    is CadText -> {
-                        val txtField = DesktopTheme.textField(single.text, 14)
-                        val hField = DesktopTheme.textField(single.height.toString(), 8)
-                        propsBody.add(DesktopTheme.label("Text:"))
-                        propsBody.add(txtField)
-                        propsBody.add(DesktopTheme.label("Height:"))
-                        propsBody.add(hField)
-                        propsBody.add(DesktopTheme.button("Update Text", accent = true).apply {
-                            addActionListener {
-                                val nh = hField.text.toDoubleOrNull()?.coerceIn(0.2, 500.0) ?: single.height
-                                applyDocumentChange("Edit Text") { cur ->
-                                    cur.copy(entities = cur.entities.map {
-                                        if (it.id == single.id && it is CadText) it.copy(text = txtField.text, height = nh) else it
-                                    }, isDirty = true)
-                                }
-                            }
-                        })
-                    }
-                    else -> Unit
-                }
-            }
-        }
-        propsBody.revalidate()
-        propsBody.repaint()
+    private fun showHelpDialog() {
+        JOptionPane.showMessageDialog(
+            this,
+            "DRAW: L (Line), PL (Polyline), XL (XLine), RAY, ML (Multiline), C (Circle), A (Arc), EL (Ellipse), REC, POL, SPL, PO, H (Hatch), BO (Boundary), T (Text), MT (MText), B (Block), I (Insert)\n" +
+                "MODIFY: M, CO, RO, SC, MI, O, TR, EX, F, CHA, S (Stretch), BR (Break), J (Join), X (Explode), AR, AL (Align), LEN (Lengthen), E (Erase)\n" +
+                "DIM & TOOLS: DIM, DLI, DAL, DAN, DRA, DDI, DAR, DCO, DBA, DOR, LE, MLE, DST, LA, ST, UN, DS, CUI, ZE, ZP, PRE, FS",
+            "CAD MASTER Command Reference",
+            JOptionPane.INFORMATION_MESSAGE
+        )
     }
 
     private fun openLayerManager() {
         DesktopDialogs.showLayerManagerDialog(this, doc) { newLayers, currentName ->
-            applyDocumentChange("LAYER") { cur ->
-                cur.copy(layers = newLayers, currentLayerName = currentName, isDirty = true)
-            }
+            applyDocumentChange("LAYER") { cur -> cur.copy(layers = newLayers, currentLayerName = currentName, isDirty = true) }
         }
     }
 
-    private fun openDraftingSettings() {
+    private fun openDraftingSettingsDialog() {
         DesktopDialogs.showDraftingSettingsDialog(this, snapSettings) { next ->
             snapSettings = next
             refreshStatusFlags()
@@ -1231,9 +1530,7 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
 
     private fun openTextStyleManager() {
         DesktopDialogs.showTextStyleDialog(this, doc) { styles, currentName ->
-            applyDocumentChange("STYLE") { cur ->
-                cur.copy(textStyles = styles, currentTextStyleName = currentName, isDirty = true)
-            }
+            applyDocumentChange("STYLE") { cur -> cur.copy(textStyles = styles, currentTextStyleName = currentName, isDirty = true) }
         }
     }
 
@@ -1247,9 +1544,10 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         DesktopDialogs.showCustomizeWorkspaceDialog(this, customization) { updated ->
             customization = updated
             desktopPrefs.put("cui_config_v1", updated.encode())
-            rebuildCustomizedToolbars()
+            rebuildQuickAccessBar()
+            rebuildLeftToolbars()
             canvasPanel.repaint()
-            promptLabel.text = "Workspace CUI updated (${updated.customAliases.size} macros, ${updated.shortcuts.count { it.keyCodeName.isNotBlank() }} shortcuts)"
+            promptLabel.text = "Workspace CUI updated"
         }
     }
 
@@ -1279,23 +1577,27 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
 
     private fun openDrawingDialog() {
         val fc = JFileChooser().apply {
-            fileFilter = FileNameExtensionFilter("CAD Drawings (*.dxf, *.dwg)", "dxf", "dwg")
+            fileFilter = FileNameExtensionFilter("CAD Drawings (*.cadmaster, *.dxf, *.dwg)", "cadmaster", "dxf", "dwg")
         }
         if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return
         val file = fc.selectedFile
         try {
-            val loaded: CadDocument = if (file.extension.equals("dwg", true)) {
-                FileInputStream(file).use { input ->
-                    when (val res = DwgEngine.readDwg(input, file.nameWithoutExtension)) {
-                        is DwgOperationResult.Success -> res.document
-                        is DwgOperationResult.UnsupportedBinaryDwg -> {
-                            JOptionPane.showMessageDialog(this, res.diagnosticMessage, "DWG Notice (${res.detectedVersion})", JOptionPane.WARNING_MESSAGE)
-                            return
+            val loaded: CadDocument = when {
+                file.extension.equals("cadmaster", true) -> {
+                    FileInputStream(file).use { input -> CadMasterCodec.read(input, file.nameWithoutExtension) }
+                }
+                file.extension.equals("dwg", true) -> {
+                    FileInputStream(file).use { input ->
+                        when (val res = DwgEngine.readDwg(input, file.nameWithoutExtension)) {
+                            is DwgOperationResult.Success -> res.document
+                            is DwgOperationResult.UnsupportedBinaryDwg -> {
+                                JOptionPane.showMessageDialog(this, res.diagnosticMessage, "DWG Notice (${res.detectedVersion})", JOptionPane.WARNING_MESSAGE)
+                                return
+                            }
                         }
                     }
                 }
-            } else {
-                FileInputStream(file).use { input -> DxfParser.parse(input, file.nameWithoutExtension) }
+                else -> FileInputStream(file).use { input -> DxfParser.parse(input, file.nameWithoutExtension) }
             }
             savedFile = file
             loadDocument(loaded)
@@ -1304,18 +1606,33 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
         }
     }
 
-    private fun saveDxfDialog() {
-        val fc = JFileChooser().apply {
-            selectedFile = savedFile ?: File("${doc.name}.dxf")
-            fileFilter = FileNameExtensionFilter("AutoCAD DXF (*.dxf)", "dxf")
+    private fun saveDrawingDialog(saveAs: Boolean) {
+        val target = if (!saveAs && savedFile != null && (savedFile!!.extension.equals("cadmaster", true) || savedFile!!.extension.equals("dxf", true))) {
+            savedFile!!
+        } else {
+            val fc = JFileChooser().apply {
+                selectedFile = savedFile ?: File("${doc.name}.cadmaster")
+                addChoosableFileFilter(FileNameExtensionFilter("CAD MASTER Project (*.cadmaster)", "cadmaster"))
+                addChoosableFileFilter(FileNameExtensionFilter("AutoCAD DXF (*.dxf)", "dxf"))
+                fileFilter = choosableFileFilters.first()
+            }
+            if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
+            var f = fc.selectedFile
+            val wantsDxf = fc.fileFilter?.description?.contains("DXF", ignoreCase = true) == true
+            if (!f.name.endsWith(".cadmaster", true) && !f.name.endsWith(".dxf", true)) {
+                f = File(f.parentFile, if (wantsDxf) "${f.name}.dxf" else "${f.name}.cadmaster")
+            }
+            f
         }
-        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
-        var file = fc.selectedFile
-        if (!file.name.endsWith(".dxf", true)) file = File(file.parentFile, "${file.name}.dxf")
-        FileOutputStream(file).use { out -> DxfWriter.write(doc, out) }
-        savedFile = file
+        FileOutputStream(target).use { out ->
+            if (target.extension.equals("cadmaster", true)) CadMasterCodec.write(doc, out)
+            else DxfWriter.write(doc, out)
+        }
+        savedFile = target
         doc = doc.copy(isDirty = false)
-        promptLabel.text = "Saved DXF to ${file.name}"
+        refreshAllPanels()
+        promptLabel.text = "Saved ${target.name}"
+        appendCommandLog("Saved ${target.absolutePath}")
     }
 
     private fun exportWithSettingsDialog() {
@@ -1331,41 +1648,15 @@ class MobileCadFrame : JFrame("MOBILE CAD — Windows Desktop Edition") {
             try {
                 DesktopRenderer.exportDocument(doc, f, cfg)
                 promptLabel.text = "Exported ${f.name} (${cfg.summaryDescription()})"
+                appendCommandLog("Exported ${f.name}")
             } catch (ex: Exception) {
                 JOptionPane.showMessageDialog(this, "Export failed:\n${ex.message}", "Export Error", JOptionPane.ERROR_MESSAGE)
             }
         }
     }
-
-    private fun exportSvgDialog() {
-        val fc = JFileChooser().apply {
-            selectedFile = File("${doc.name}.svg")
-            fileFilter = FileNameExtensionFilter("SVG Vector (*.svg)", "svg")
-        }
-        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
-        var f = fc.selectedFile
-        if (!f.name.endsWith(".svg", true)) f = File(f.parentFile, "${f.name}.svg")
-        DesktopRenderer.exportSvg(doc, f)
-        promptLabel.text = "Exported SVG: ${f.name}"
-    }
-
-    private fun exportPngDialog() {
-        val fc = JFileChooser().apply {
-            selectedFile = File("${doc.name}.png")
-            fileFilter = FileNameExtensionFilter("PNG Raster (*.png)", "png")
-        }
-        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
-        var f = fc.selectedFile
-        if (!f.name.endsWith(".png", true)) f = File(f.parentFile, "${f.name}.png")
-        DesktopRenderer.exportPng(doc, f, whiteBg = true)
-        promptLabel.text = "Exported PNG: ${f.name}"
-    }
-
-    private class BoxLayoutCompat(target: JPanel) : javax.swing.BoxLayout(target, Y_AXIS)
 }
 
 fun main() {
-    // Enable GPU Hardware Acceleration (Direct3D on Windows + Translucent VRAM caching) before initializing Swing/AWT
     System.setProperty("sun.java2d.translaccel", "true")
     System.setProperty("sun.java2d.ddscale", "true")
     System.setProperty("sun.java2d.d3d", "true")

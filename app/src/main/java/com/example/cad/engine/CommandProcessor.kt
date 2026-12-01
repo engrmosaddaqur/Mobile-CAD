@@ -29,14 +29,16 @@ sealed class ParsedCliInput {
 object CommandProcessor {
 
     val allKnownCommands: List<String> = listOf(
-        "LINE", "PLINE", "TRIANGLE", "RECTANGLE", "CIRCLE", "POLYGON", "ARC", "ELLIPSE", "SPLINE", "TEXT", "MTEXT", "POINT", "RAY", "XLINE",
+        "LINE", "PLINE", "MLINE", "TRIANGLE", "RECTANGLE", "CIRCLE", "POLYGON", "ARC", "ELLIPSE", "SPLINE",
+        "TEXT", "MTEXT", "POINT", "RAY", "XLINE", "HATCH", "BOUNDARY", "BLOCK", "INSERT",
         "MOVE", "COPY", "ROTATE", "MIRROR", "OFFSET", "TRIM", "EXTEND", "STRETCH", "FILLET", "CHAMFER", "SCALE", "ARRAY",
-        "EXPLODE", "JOIN", "BREAK", "ERASE", "DELETE", "UNDO", "REDO",
-        "DIM", "DIMENSION", "DIMLINEAR", "DIMALIGNED", "DIMANGULAR", "DIMRADIUS", "DIMDIAMETER", "DIMARC", "DIMCONTINUE", "DIMBASELINE", "LEADER", "MLEADER",
+        "ALIGN", "LENGTHEN", "EXPLODE", "JOIN", "BREAK", "ERASE", "DELETE", "UNDO", "REDO",
+        "DIM", "DIMENSION", "DIMLINEAR", "DIMALIGNED", "DIMANGULAR", "DIMRADIUS", "DIMDIAMETER", "DIMARC",
+        "DIMCONTINUE", "DIMBASELINE", "DIMORDINATE", "LEADER", "MLEADER",
         "DIST", "AREA", "PERIMETER", "ID", "ZOOM", "ZE", "ZP", "ZA", "PAN",
-        "LAYER", "STYLE", "DIMSTYLE", "UNITS", "DSETTINGS", "PROPERTIES", "PREVIEW", "FULLSCREEN",
-        "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU",
-        "ORTHO", "GRID", "OSNAP", "POLAR", "SELECTALL", "DESELECT", "SAVE", "HELP"
+        "LAYER", "BLOCKS", "EXPLORER", "DESIGNPROPS", "STYLE", "DIMSTYLE", "UNITS", "DSETTINGS", "PROPERTIES", "PREVIEW", "FULLSCREEN",
+        "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU", "CUTCLIP", "COPYCLIP", "PASTECLIP",
+        "ORTHO", "GRID", "OSNAP", "POLAR", "OTRACK", "LWT", "SELECTALL", "DESELECT", "SAVE", "HELP"
     )
 
     fun expandMacroSteps(
@@ -127,10 +129,16 @@ object CommandProcessor {
             "A", "ARC" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.ARC), "ARC: Specify center point, start radius point, and end angle")
             "EL", "ELLIPSE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.ELLIPSE), "ELLIPSE: Specify center, major axis endpoint, and minor radius")
             "SPL", "SPLINE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.SPLINE), "SPLINE: Specify control points, tap Done to finish")
-            "T", "TEXT", "MT", "MTEXT", "DT" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.TEXT), "TEXT: Tap insertion point to place text")
+            "T", "TEXT", "DT" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.TEXT), "TEXT: Tap insertion point to place text")
+            "MT", "MTEXT" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.MTEXT), "MTEXT: Specify insertion point for multiline text")
             "PO", "POINT" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.POINT), "POINT: Specify point location")
             "RAY" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.RAY), "RAY: Specify origin and direction point")
             "XL", "XLINE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.XLINE), "XLINE: Specify origin and direction point")
+            "ML", "MLINE", "MULTILINE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.MULTILINE), "MLINE: Specify start point of multiline")
+            "H", "BH", "HATCH", "BHATCH" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.HATCH), "HATCH: Tap inside closed boundary or pick boundary vertices")
+            "BO", "BOUNDARY", "BPOLY" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.BOUNDARY), "BOUNDARY: Tap inside closed contour to extract boundary polyline")
+            "B", "BLOCK", "BMAKE" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.BLOCK), "BLOCK: Configure block definition from selected entities")
+            "I", "INSERT" -> ParsedCliInput.SwitchTool(ActiveTool.Draw(DrawTool.INSERT), "INSERT: Choose block to place on canvas")
 
             "M", "MOVE" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.MOVE), "MOVE: Specify base point, then destination point")
             "CO", "CP", "COPY" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.COPY), "COPY: Specify base point, then copy displacement point")
@@ -144,6 +152,8 @@ object CommandProcessor {
             "CHA", "CHAMFER" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.CHAMFER), "CHAMFER: Tap first line, then second line")
             "SC", "SCALE" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.SCALE), "SCALE: Specify base point to scale selected entities")
             "AR", "ARRAY" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.ARRAY), "ARRAY: Tap canvas or set parameters to generate array")
+            "AL", "ALIGN" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.ALIGN), "ALIGN: Specify 1st source point, then 1st destination point")
+            "LEN", "LENGTHEN" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.LENGTHEN), "LENGTHEN: Tap near end of line to change length by Delta")
             "X", "EXPLODE" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.EXPLODE), "EXPLODE: Exploding selected entities")
             "J", "JOIN" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.JOIN), "JOIN: Joining selected lines/polylines")
             "BR", "BREAK" -> ParsedCliInput.SwitchTool(ActiveTool.Modify(ModifyTool.BREAK), "BREAK: Tap entity at break point")
@@ -161,6 +171,7 @@ object CommandProcessor {
             "DIMARC", "DAR" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.ARC_LENGTH), "DIMARC: Tap arc")
             "DIMCONTINUE", "DCO" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.CONTINUE), "DIMCONTINUE: Specify next extension point")
             "DIMBASELINE", "DBA" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.BASELINE), "DIMBASELINE: Specify next extension point")
+            "DOR", "DIMORDINATE" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.ORDINATE), "DIMORDINATE: Specify feature point, then leader endpoint")
             "LEADER", "LE" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.LEADER), "LEADER: Specify arrow point, then landing point")
             "MLEADER", "MLD" -> ParsedCliInput.SwitchTool(ActiveTool.Dimension(DimensionType.MULTILEADER), "MLEADER: Specify arrow point, then callout landing point")
 
@@ -180,6 +191,12 @@ object CommandProcessor {
             "SELECT" -> ParsedCliInput.SwitchTool(ActiveTool.Select, "SELECT: Tap entities or drag Window/Crossing box")
             "LA", "LAYER" -> ParsedCliInput.OpenLayers
             "LA_FULL", "LAYERS" -> ParsedCliInput.OpenDialog("LAYER")
+            "BLOCKS", "BLOCKMANAGER" -> ParsedCliInput.OpenDialog("BLOCKS")
+            "EXPLORER", "DWGEXPLORER", "DC" -> ParsedCliInput.OpenDialog("EXPLORER")
+            "DESIGNPROPS", "DWGPROPS" -> ParsedCliInput.OpenDialog("DESIGNPROPS")
+            "CUTCLIP" -> ParsedCliInput.OpenDialog("CUT_CLIP")
+            "COPYCLIP" -> ParsedCliInput.OpenDialog("COPY_CLIP")
+            "PASTECLIP" -> ParsedCliInput.OpenDialog("PASTE_CLIP")
             "ST", "STYLE" -> ParsedCliInput.OpenDialog("TEXTSTYLE")
             "DST", "DDIM", "DIMSTYLE" -> ParsedCliInput.OpenDialog("DIMSTYLE")
             "UN", "UNITS" -> ParsedCliInput.OpenDialog("UNITS")
@@ -192,6 +209,8 @@ object CommandProcessor {
             "GRID" -> ParsedCliInput.ToggleFlag("GRID")
             "OSNAP" -> ParsedCliInput.ToggleFlag("OSNAP")
             "POLAR" -> ParsedCliInput.ToggleFlag("POLAR")
+            "OTRACK" -> ParsedCliInput.ToggleFlag("OTRACK")
+            "LWT", "LINEWEIGHT" -> ParsedCliInput.ToggleFlag("LWT")
             "SELECTALL", "AI_SELALL" -> ParsedCliInput.SelectAll
             "DESELECT" -> ParsedCliInput.DeselectAll
             "SAVE", "QSAVE" -> ParsedCliInput.SaveDrawing

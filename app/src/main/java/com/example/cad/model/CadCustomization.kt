@@ -314,6 +314,11 @@ data class WorkspaceCustomizationConfig(
             ShortcutBinding("act:GRIDSNAP", "Toggle Grid Snap", "F9"),
             ShortcutBinding("act:POLAR", "Toggle Polar Tracking", "F10"),
             ShortcutBinding("act:FULLSCREEN", "Toggle Full Screen", "F11"),
+            ShortcutBinding("act:OTRACK", "Toggle Object Snap Tracking", "F12"),
+            ShortcutBinding("act:LWT", "Toggle Lineweight Display", "W", ctrl = true, shift = true),
+            ShortcutBinding("act:CUT_CLIP", "Cut Selected", "X", ctrl = true),
+            ShortcutBinding("act:COPY_CLIP", "Copy Selected", "C", ctrl = true),
+            ShortcutBinding("act:PASTE_CLIP", "Paste Clipboard", "V", ctrl = true),
             ShortcutBinding("act:PLOT_PREVIEW", "Plot Preview", "P", ctrl = true),
             ShortcutBinding("act:ZOOM_EXTENTS", "Zoom Extents", "E", ctrl = true),
             ShortcutBinding("tool:DRAW:LINE", "Draw Line", "L", ctrl = true),
@@ -330,6 +335,9 @@ data class WorkspaceCustomizationConfig(
             ShortcutBinding("dlg:TEXTSTYLE", "Text Styles", "T", alt = true),
             ShortcutBinding("dlg:DIMSTYLE", "Dimension Styles", "M", alt = true),
             ShortcutBinding("dlg:UNITS", "Unit Settings", "U", alt = true),
+            ShortcutBinding("dlg:BLOCKS", "Blocks Manager", "B", alt = true),
+            ShortcutBinding("dlg:EXPLORER", "Drawing Explorer", "E", alt = true),
+            ShortcutBinding("dlg:DESIGNPROPS", "Design Properties", "P", alt = true),
             ShortcutBinding("dlg:CUSTOMIZE", "Customize Tools & Shortcuts (CUI)", "K", ctrl = true)
         )
 
@@ -342,7 +350,9 @@ data class WorkspaceCustomizationConfig(
                 "LINE" to "Line", "PLINE" to "Polyline", "TRIANGLE" to "Triangle",
                 "RECTANGLE" to "Rectangle", "CIRCLE" to "Circle", "POLYGON" to "Polygon",
                 "ARC" to "Arc", "ELLIPSE" to "Ellipse", "SPLINE" to "Spline",
-                "TEXT" to "Text", "POINT" to "Point", "RAY" to "Ray", "XLINE" to "XLine"
+                "TEXT" to "Text", "POINT" to "Point", "RAY" to "Ray", "XLINE" to "XLine",
+                "MLINE" to "Multiline", "HATCH" to "Hatch", "BOUNDARY" to "Boundary",
+                "MTEXT" to "Multiline Text", "BLOCK" to "Block", "INSERT" to "Insert Block"
             )
             for ((cmd, lbl) in drawDefs) {
                 val id = "DRAW:$cmd"
@@ -354,7 +364,8 @@ data class WorkspaceCustomizationConfig(
                 "OFFSET" to "Offset", "TRIM" to "Trim", "EXTEND" to "Extend", "STRETCH" to "Stretch",
                 "FILLET" to "Fillet", "CHAMFER" to "Chamfer", "SCALE" to "Scale", "ARRAY" to "Array",
                 "EXPLODE" to "Explode", "JOIN" to "Join", "BREAK" to "Break", "ERASE" to "Erase",
-                "DELETE" to "Delete", "UNDO" to "Undo", "REDO" to "Redo"
+                "DELETE" to "Delete", "UNDO" to "Undo", "REDO" to "Redo",
+                "ALIGN" to "Align", "LENGTHEN" to "Lengthen"
             )
             for ((cmd, lbl) in modDefs) {
                 val id = "MOD:$cmd"
@@ -364,7 +375,7 @@ data class WorkspaceCustomizationConfig(
             val dimDefs = listOf(
                 "DIMENSION" to "Dimension", "DIMLINEAR" to "Linear", "DIMALIGNED" to "Aligned", "DIMANGULAR" to "Angular",
                 "DIMRADIUS" to "Radius", "DIMDIAMETER" to "Diameter", "DIMARC" to "Arc Length",
-                "DIMCONTINUE" to "Continue", "DIMBASELINE" to "Baseline",
+                "DIMCONTINUE" to "Continue", "DIMBASELINE" to "Baseline", "DIMORDINATE" to "Ordinate",
                 "LEADER" to "Leader", "MLEADER" to "Multileader"
             )
             for ((cmd, lbl) in dimDefs) {

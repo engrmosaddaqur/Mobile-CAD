@@ -817,17 +817,34 @@ private fun SingleEntityGeometryEditor(
             var txt by remember(entity.id, entity.text) { mutableStateOf(entity.text) }
             var hTxt by remember(entity.id, entity.height) { mutableStateOf(String.format(Locale.US, "%.2f", entity.height)) }
             var rotTxt by remember(entity.id, entity.rotationDeg) { mutableStateOf(String.format(Locale.US, "%.1f", entity.rotationDeg)) }
+            var isMt by remember(entity.id, entity.isMultiline) { mutableStateOf(entity.isMultiline) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(
+                    value = txt,
+                    onValueChange = { txt = it },
+                    label = { Text(if (isMt) "Multiline Text (MTEXT)" else "Text") },
+                    singleLine = !isMt,
+                    maxLines = if (isMt) 4 else 1,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = txt, onValueChange = { txt = it }, label = { Text("Text") }, singleLine = true, modifier = Modifier.weight(1.4f))
-                    OutlinedTextField(value = hTxt, onValueChange = { hTxt = it }, label = { Text("H") }, singleLine = true, modifier = Modifier.weight(0.7f))
-                    OutlinedTextField(value = rotTxt, onValueChange = { rotTxt = it }, label = { Text("Rot°") }, singleLine = true, modifier = Modifier.weight(0.7f))
+                    OutlinedTextField(value = hTxt, onValueChange = { hTxt = it }, label = { Text("H") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                    OutlinedTextField(value = rotTxt, onValueChange = { rotTxt = it }, label = { Text("Rot°") }, singleLine = true, modifier = Modifier.weight(0.8f))
+                    FilterChip(
+                        selected = isMt,
+                        onClick = {
+                            isMt = !isMt
+                            onUpdateGeometry(entity.copy(isMultiline = isMt))
+                        },
+                        label = { Text("MTEXT") }
+                    )
                     Button(onClick = {
                         onUpdateGeometry(
                             entity.copy(
                                 text = txt,
                                 height = hTxt.toDoubleOrNull()?.coerceIn(0.5, 500.0) ?: entity.height,
-                                rotationDeg = rotTxt.toDoubleOrNull() ?: entity.rotationDeg
+                                rotationDeg = rotTxt.toDoubleOrNull() ?: entity.rotationDeg,
+                                isMultiline = isMt
                             )
                         )
                     }) { Text("Set") }
@@ -848,6 +865,66 @@ private fun SingleEntityGeometryEditor(
                         )
                     }
                 }
+            }
+        }
+        is CadHatch -> {
+            var pattern by remember(entity.id, entity.patternName) { mutableStateOf(entity.patternName) }
+            var scaleTxt by remember(entity.id, entity.scale) { mutableStateOf(String.format(Locale.US, "%.2f", entity.scale)) }
+            var angTxt by remember(entity.id, entity.angleDeg) { mutableStateOf(String.format(Locale.US, "%.1f", entity.angleDeg)) }
+            var solid by remember(entity.id, entity.solidFill) { mutableStateOf(entity.solidFill) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf("ANSI31", "ANSI32", "CROSS", "DOTS", "SOLID")) { p ->
+                        FilterChip(
+                            selected = pattern.equals(p, ignoreCase = true),
+                            onClick = {
+                                pattern = p
+                                solid = p == "SOLID"
+                                onUpdateGeometry(entity.copy(patternName = p, solidFill = p == "SOLID"))
+                            },
+                            label = { Text(p) }
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = scaleTxt, onValueChange = { scaleTxt = it }, label = { Text("Scale") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = angTxt, onValueChange = { angTxt = it }, label = { Text("Angle°") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Checkbox(
+                        checked = solid,
+                        onCheckedChange = {
+                            solid = it
+                            onUpdateGeometry(entity.copy(solidFill = it))
+                        }
+                    )
+                    Text("Solid", style = MaterialTheme.typography.labelSmall)
+                    Button(onClick = {
+                        onUpdateGeometry(
+                            entity.copy(
+                                patternName = pattern.trim().ifEmpty { "ANSI31" },
+                                scale = scaleTxt.toDoubleOrNull()?.coerceIn(0.1, 100.0) ?: entity.scale,
+                                angleDeg = angTxt.toDoubleOrNull() ?: entity.angleDeg,
+                                solidFill = solid
+                            )
+                        )
+                    }) { Text("Set") }
+                }
+            }
+        }
+        is CadMultiline -> {
+            var widthTxt by remember(entity.id, entity.width) { mutableStateOf(String.format(Locale.US, "%.2f", entity.width)) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${entity.points.size} pts", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                OutlinedTextField(value = widthTxt, onValueChange = { widthTxt = it }, label = { Text("Width") }, singleLine = true, modifier = Modifier.weight(1f))
+                Checkbox(
+                    checked = entity.isClosed,
+                    onCheckedChange = { closed -> onUpdateGeometry(entity.copy(isClosed = closed)) }
+                )
+                Text("Closed", style = MaterialTheme.typography.labelSmall)
+                Button(onClick = {
+                    onUpdateGeometry(
+                        entity.copy(width = widthTxt.toDoubleOrNull()?.coerceIn(0.5, 500.0) ?: entity.width)
+                    )
+                }) { Text("Set") }
             }
         }
         is CadDimension -> {

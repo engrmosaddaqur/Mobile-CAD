@@ -136,7 +136,7 @@ object DesktopRenderer {
                 if (layer != null && (!layer.isOn || layer.isFrozen || (plotPreviewOnly && !layer.isPlottable))) continue
                 val eb = idx.boundsAt(eIdx)
                 val maxDimPx = max(eb.width, eb.height) * viewport.zoom
-                drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, idx, maxDimPx, disableDash, plotPreviewOnly)
+                drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, idx, maxDimPx, disableDash, plotPreviewOnly, snapSettings.showLineweights)
             }
             if (!plotPreviewOnly) {
                 for (selIdx in idx.selectedIndices) {
@@ -154,10 +154,10 @@ object DesktopRenderer {
                     val eb = GeometryEngine.boundsOf(entity, doc.blocks)
                     if (!expanded.intersects(eb)) continue
                     rendered++
-                    drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, null, max(eb.width, eb.height) * viewport.zoom, disableDash, plotPreviewOnly)
+                    drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, null, max(eb.width, eb.height) * viewport.zoom, disableDash, plotPreviewOnly, snapSettings.showLineweights)
                 } else {
                     rendered++
-                    drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, null, 500.0, disableDash, plotPreviewOnly)
+                    drawEntity(g2, entity, doc, layer, viewport, bgTheme.isDarkCanvas, false, null, 500.0, disableDash, plotPreviewOnly, snapSettings.showLineweights)
                 }
             }
             lastRenderedVisibleCount = rendered
@@ -361,7 +361,8 @@ object DesktopRenderer {
         spatialIndex: CadSpatialIndex?,
         screenExtentPx: Double,
         suppressDash: Boolean,
-        ignoreSelection: Boolean
+        ignoreSelection: Boolean,
+        showLineweights: Boolean = true
     ) {
         val selected = entity.isSelected && !ignoreSelection
         val baseArgb = entity.colorArgb ?: layer?.colorArgb ?: 0xFFFFFFFF.toInt()
@@ -369,7 +370,7 @@ object DesktopRenderer {
         val alpha = if (isPreview) 215 else ((1f - entity.transparency.coerceIn(0f, 0.9f)) * 255f).toInt()
         val c = if (selected) Color(0, 229, 255, alpha) else Color((rgb shr 16) and 0xFF, (rgb shr 8) and 0xFF, rgb and 0xFF, alpha)
         val lw = entity.lineWeightMm ?: layer?.lineWeightMm ?: 0.25f
-        val strokePx = max(1.4f, lw * 4.8f) + if (selected) 1.4f else 0f
+        val strokePx = if (showLineweights) max(1.4f, lw * 4.8f) + (if (selected) 1.4f else 0f) else 1.4f + (if (selected) 1.4f else 0f)
         val lt = entity.lineType ?: layer?.lineType ?: CadLineType.CONTINUOUS
         val dash = when {
             isPreview -> floatArrayOf(10f, 5f)
@@ -489,8 +490,60 @@ object DesktopRenderer {
                 val oldTx = g2.transform
                 g2.translate(sp.x, sp.y)
                 g2.rotate(Math.toRadians(-entity.rotationDeg))
-                g2.drawString(entity.text, xOff, 0f)
+                val lines = if (entity.isMultiline || '\n' in entity.text) entity.text.split("\n") else listOf(entity.text)
+                val lineStep = fm.height.toFloat() * 1.15f
+                lines.forEachIndexed { idx, line ->
+                    g2.drawString(line, xOff, idx * lineStep)
+                }
                 g2.transform = oldTx
+            }
+            is CadHatch -> if (entity.boundary.size >= 3) {
+                val poly = Path2D.Double()
+                val p0 = viewport.worldToScreen(entity.boundary[0])
+                poly.moveTo(p0.x, p0.y)
+                for (i in 1 until entity.boundary.size) {
+                    val pi = viewport.worldToScreen(entity.boundary[i])
+                    poly.lineTo(pi.x, pi.y)
+                }
+                poly.closePath()
+                if (entity.solidFill || entity.patternName.equals("SOLID", ignoreCase = true)) {
+                    g2.color = Color(c.red, c.green, c.blue, (alpha * 0.30).toInt().coerceIn(20, 220))
+                    g2.fill(poly)
+                } else {
+                    g2.color = Color(c.red, c.green, c.blue, (alpha * 0.72).toInt().coerceIn(25, 230))
+                    g2.stroke = BasicStroke(max(0.9f, strokePx * 0.6f))
+                    for ((hs, he) in GeometryOperations.generateHatchLines(entity, maxLines = 180)) {
+                        val a = viewport.worldToScreen(hs)
+                        val b = viewport.worldToScreen(he)
+                        g2.draw(Line2D.Double(a.x, a.y, b.x, b.y))
+                    }
+                }
+                g2.color = c
+                g2.stroke = BasicStroke(max(1.1f, strokePx * 0.85f))
+                g2.draw(poly)
+            }
+            is CadMultiline -> if (entity.points.size >= 2) {
+                val (leftRail, rightRail) = GeometryOperations.multilineOffsetPolygons(entity)
+                for (rail in listOf(leftRail, rightRail)) {
+                    if (rail.size < 2) continue
+                    val p = Path2D.Double()
+                    val s0 = viewport.worldToScreen(rail[0])
+                    p.moveTo(s0.x, s0.y)
+                    for (i in 1 until rail.size) {
+                        val si = viewport.worldToScreen(rail[i])
+                        p.lineTo(si.x, si.y)
+                    }
+                    if (entity.isClosed) p.closePath()
+                    g2.draw(p)
+                }
+                if (!entity.isClosed && leftRail.size >= 2 && rightRail.size >= 2) {
+                    val ls = viewport.worldToScreen(leftRail.first())
+                    val rs = viewport.worldToScreen(rightRail.first())
+                    val le = viewport.worldToScreen(leftRail.last())
+                    val re = viewport.worldToScreen(rightRail.last())
+                    g2.draw(Line2D.Double(ls.x, ls.y, rs.x, rs.y))
+                    g2.draw(Line2D.Double(le.x, le.y, re.x, re.y))
+                }
             }
             is CadBlockReference -> {
                 val children = spatialIndex?.explodedBlockEntities(entity.id)
@@ -498,7 +551,7 @@ object DesktopRenderer {
                     ?: return
                 for (sub in children) {
                     val target = if (selected) sub.copyCommon(isSelected = true) else sub
-                    drawEntity(g2, target, doc, layer, viewport, isDark, isPreview, spatialIndex, screenExtentPx, suppressDash, ignoreSelection)
+                    drawEntity(g2, target, doc, layer, viewport, isDark, isPreview, spatialIndex, screenExtentPx, suppressDash, ignoreSelection, showLineweights)
                 }
             }
             is CadDimension -> drawDimension(g2, entity, doc, viewport, isDark, strokePx, ignoreSelection)
@@ -555,6 +608,13 @@ object DesktopRenderer {
                 drawArrowhead(g2, d1.x, d1.y, d2.x, d2.y, style.arrowheadStyle, arrowPx)
                 drawArrowhead(g2, d2.x, d2.y, d1.x, d1.y, style.arrowheadStyle, arrowPx)
                 drawDimText(g2, label, (d1.x + d2.x) * 0.5, (d1.y + d2.y) * 0.5 - 8.0, tc, style.textHeight, viewport.zoom)
+            }
+            DimensionType.ORDINATE -> {
+                val elbowX = if (abs(dim.dimLinePoint.y - dim.p1.y) >= abs(dim.dimLinePoint.x - dim.p1.x)) sp1.x else sDimPt.x
+                val elbowY = if (abs(dim.dimLinePoint.y - dim.p1.y) >= abs(dim.dimLinePoint.x - dim.p1.x)) sDimPt.y else sp1.y
+                g2.draw(Line2D.Double(sp1.x, sp1.y, elbowX, elbowY))
+                g2.draw(Line2D.Double(elbowX, elbowY, sDimPt.x, sDimPt.y))
+                drawDimText(g2, label, sDimPt.x + 8, sDimPt.y - 6, tc, style.textHeight, viewport.zoom)
             }
             else -> {
                 g2.draw(Line2D.Double(sp1.x, sp1.y, sp2.x, sp2.y))
@@ -659,6 +719,15 @@ object DesktopRenderer {
                 g2.draw(Line2D.Double(cx - s, cy - s, cx + s, cy + s))
                 g2.draw(Line2D.Double(cx + s, cy - s, cx - s, cy + s))
             }
+            OsnapType.NODE -> {
+                g2.draw(Ellipse2D.Double(cx - s * 0.85, cy - s * 0.85, s * 1.7, s * 1.7))
+                g2.draw(Line2D.Double(cx - s, cy - s, cx + s, cy + s))
+                g2.draw(Line2D.Double(cx - s, cy + s, cx + s, cy - s))
+            }
+            OsnapType.PARALLEL -> {
+                g2.draw(Line2D.Double(cx - s, cy + s * 0.7, cx + s * 0.3, cy - s * 0.8))
+                g2.draw(Line2D.Double(cx - s * 0.2, cy + s * 0.8, cx + s, cy - s * 0.7))
+            }
         }
         g2.font = Font(Font.MONOSPACED, Font.BOLD, 11)
         val fm = g2.fontMetrics
@@ -674,8 +743,9 @@ object DesktopRenderer {
 
     fun exportDocument(doc: CadDocument, outFile: File, config: ExportConfig) {
         when (config.format) {
+            ExportFormat.CADMASTER -> outFile.outputStream().use { com.example.cad.io.CadMasterCodec.write(doc, it) }
             ExportFormat.DXF -> outFile.outputStream().use { DxfWriter.write(doc, it) }
-            ExportFormat.DWG -> error("Binary DWG writing requires native LibreDWG / ODA SDK. Use DXF, PDF, SVG, or PNG.")
+            ExportFormat.DWG -> error("Binary DWG writing requires native LibreDWG / ODA SDK. Use CADMASTER, DXF, PDF, SVG, or PNG.")
             ExportFormat.PDF -> outFile.outputStream().use { CadVectorExporter.exportToPdf(doc, it, config) }
             ExportFormat.SVG -> outFile.outputStream().use { CadVectorExporter.exportToSvg(doc, it, config) }
             ExportFormat.PNG -> exportPng(doc, outFile, config)
@@ -739,7 +809,7 @@ object DesktopRenderer {
                 g2.font = Font(Font.MONOSPACED, Font.BOLD, 14)
                 g2.drawString("${doc.name} | ${doc.activeLayout.name}", widthPx - 346, heightPx - 54)
                 g2.font = Font(Font.MONOSPACED, Font.PLAIN, 12)
-                g2.drawString("MOBILE CAD | ${doc.units.shortLabel} | ${plotEntities.size} entities", widthPx - 346, heightPx - 34)
+                g2.drawString("CAD MASTER | ${doc.units.shortLabel} | ${plotEntities.size} entities", widthPx - 346, heightPx - 34)
             }
         } finally {
             g2.dispose()

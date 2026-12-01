@@ -64,14 +64,11 @@ fun HelpScreen(onNavigateBack: () -> Unit) {
             }
             item {
                 HelpCard(
-                    title = "2. Object Snap (OSNAP) & Precision",
+                    title = "2. Object Snap (OSNAP), OTRACK & Precision",
                     body = """
-                        • END (Square): Snaps to line, arc, or polyline endpoints.
-                        • MID (Triangle): Snaps to segment or arc midpoints.
-                        • CEN (Circle): Snaps to circle, arc, or ellipse centers.
-                        • QUA (Diamond): Snaps to 0°, 90°, 180°, 270° circle quadrants.
-                        • INT (X): Snaps to intersections between nearby lines and circles.
-                        • PER / TAN: Snaps perpendicular or tangent relative to your last anchor point.
+                        • END (Square), MID (Triangle), CEN (Circle), QUA (Diamond), INT (X), PER, TAN, NODE, PARALLEL.
+                        • OTRACK: Aligns cursor dynamically along X/Y extensions from active object snap points.
+                        • LWT: Toggles true millimeter CAD lineweight scaling on canvas.
                         • ORTHO / POLAR: Locks cursor to 90° or polar angle increments (15°/30°/45°).
                     """.trimIndent()
                 )
@@ -81,13 +78,10 @@ fun HelpScreen(onNavigateBack: () -> Unit) {
                     title = "3. Command Line & Coordinate Input",
                     body = """
                         Enter commands or exact coordinates in the bottom CLI bar:
-                        • Absolute: 120,80
-                        • Relative Cartesian: @50,0
-                        • Relative Polar: @75<45
-                        • Direct distance: Tap direction, type 25 and press Send.
-                        • Draw: LINE (L), PLINE (PL), TRIANGLE, RECTANGLE (REC), CIRCLE (C), POLYGON (POL), ARC (A), ELLIPSE (EL), SPLINE (SPL), POINT (PO), RAY, XLINE (XL)
-                        • Modify: MOVE (M), COPY (CO), ROTATE (RO), MIRROR (MI), OFFSET (O), TRIM (TR), EXTEND (EX), STRETCH (S), FILLET (F), CHAMFER (CHA), SCALE (SC), ARRAY (AR), EXPLODE (X), JOIN (J), BREAK (BR), ERASE (E), UNDO (U), REDO
-                        • Measure & Dim: DIST (DI), AREA, ID, DIMLINEAR, DIMALIGNED, DIMANGULAR, DIMRADIUS, DIMDIAMETER, DIMARC, LEADER
+                        • Absolute: 120,80 | Relative: @50,0 | Polar: @75<45 | Direct: type distance
+                        • Draw: LINE (L), PLINE (PL), MLINE (ML), CIRCLE (C), ARC (A), ELLIPSE (EL), RECTANGLE (REC), POLYGON (POL), SPLINE (SPL), POINT (PO), RAY, XLINE (XL), HATCH (H), BOUNDARY (BO), TEXT (T), MTEXT (MT), BLOCK (B), INSERT (I)
+                        • Modify: MOVE (M), COPY (CO), ROTATE (RO), SCALE (SC), MIRROR (MI), OFFSET (O), TRIM (TR), EXTEND (EX), FILLET (F), CHAMFER (CHA), STRETCH (S), BREAK (BR), JOIN (J), EXPLODE (X), ARRAY (AR), ALIGN (AL), LENGTHEN (LEN), ERASE (E)
+                        • Dim & Measure: DIMLINEAR, DIMALIGNED, DIMANGULAR, DIMRADIUS, DIMDIAMETER, DIMARC, DIMCONTINUE, DIMBASELINE, DIMORDINATE (DOR), LEADER, MLEADER, DIST (DI), AREA, ID
                     """.trimIndent()
                 )
             }
@@ -95,9 +89,10 @@ fun HelpScreen(onNavigateBack: () -> Unit) {
                 HelpCard(
                     title = "4. File Compatibility & Export",
                     body = """
-                        • DXF (AC1024): Full read/write support preserving layers, ACI colors, line types, blocks, units, and dimensions.
-                        • DWG: Inspects binary DWG version headers (AC1012–AC1032) and connects to LibreDWG / ODA Drawings SDK via JNI (`liblibredwg_jni.so`). Also reads DXF-compatible DWG files directly.
-                        • Export: Export vector PDF (with Paper Space title block), layered SVG, or high-resolution PNG / JPG via Android Storage Access Framework.
+                        • .CADMASTER: Lossless native CAD MASTER archive preserving hatches, multilines, MText, blocks, layers, layouts, and dim styles.
+                        • DXF (AC1024): Full read/write support preserving layers, ACI colors, line types, blocks, units, hatches, multilines, and dimensions.
+                        • DWG: Inspects binary DWG version headers (AC1012–AC1032), opens DXF-wrapped DWGs directly, and exposes JNI bridge (`libredwg_jni`) for binary DWG SDKs.
+                        • Export: Export vector PDF (with Paper Space title block), layered SVG, or high-resolution PNG / JPG.
                     """.trimIndent()
                 )
             }

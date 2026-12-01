@@ -2,6 +2,7 @@ package com.example.cad.io
 
 import com.example.cad.geometry.CadFormatter
 import com.example.cad.geometry.GeometryEngine
+import com.example.cad.geometry.GeometryOperations
 import com.example.cad.model.Bounds2D
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
@@ -102,7 +103,7 @@ object CadVectorExporter {
             }
             sb.append("0.85 w [] 0 d 20 20 ${f(pageW - 40)} ${f(pageH - 40)} re S\n")
             val safeTitle = sanitizePdfAscii(
-                "${doc.name} | ${doc.activeLayout.name} | ${config.paperSize.shortName} ${config.orientation.label} | Units: ${doc.units.shortLabel} | Entities: ${plotEntities.size}"
+                "CAD MASTER | ${doc.name} | ${doc.activeLayout.name} | ${config.paperSize.shortName} ${config.orientation.label} | ${doc.units.shortLabel}"
             )
             sb.append("BT /F1 9.0 Tf 28 28 Td ($safeTitle) Tj ET\n")
         }
@@ -286,6 +287,42 @@ object CadVectorExporter {
                 sb.append("${f(px(entity.p2.x))} ${f(py(entity.p2.y))} m ${f(px(entity.dimLinePoint.x))} ${f(py(entity.dimLinePoint.y))} l S\n")
                 sb.append("BT /F1 9.0 Tf ${f(px(entity.dimLinePoint.x))} ${f(py(entity.dimLinePoint.y) + 4.0)} Td ($label) Tj ET\n")
             }
+            is CadHatch -> {
+                if (entity.boundary.size >= 3) {
+                    if (entity.solidFill) {
+                        sb.append("${f(px(entity.boundary[0].x))} ${f(py(entity.boundary[0].y))} m ")
+                        for (i in 1 until entity.boundary.size) {
+                            sb.append("${f(px(entity.boundary[i].x))} ${f(py(entity.boundary[i].y))} l ")
+                        }
+                        sb.append("b\n")
+                    } else {
+                        for ((a, b) in GeometryOperations.generateHatchLines(entity)) {
+                            sb.append("${f(px(a.x))} ${f(py(a.y))} m ${f(px(b.x))} ${f(py(b.y))} l S\n")
+                        }
+                        sb.append("${f(px(entity.boundary[0].x))} ${f(py(entity.boundary[0].y))} m ")
+                        for (i in 1 until entity.boundary.size) {
+                            sb.append("${f(px(entity.boundary[i].x))} ${f(py(entity.boundary[i].y))} l ")
+                        }
+                        sb.append("s\n")
+                    }
+                }
+            }
+            is CadMultiline -> if (entity.points.size >= 2) {
+                val (left, right) = GeometryOperations.multilineOffsetPolygons(entity)
+                for (chain in listOf(left, right)) {
+                    if (chain.size >= 2) {
+                        sb.append("${f(px(chain[0].x))} ${f(py(chain[0].y))} m ")
+                        for (i in 1 until chain.size) {
+                            sb.append("${f(px(chain[i].x))} ${f(py(chain[i].y))} l ")
+                        }
+                        sb.append(if (entity.isClosed) "s\n" else "S\n")
+                    }
+                }
+                if (!entity.isClosed && left.isNotEmpty() && right.isNotEmpty()) {
+                    sb.append("${f(px(left.first().x))} ${f(py(left.first().y))} m ${f(px(right.first().x))} ${f(py(right.first().y))} l S\n")
+                    sb.append("${f(px(left.last().x))} ${f(py(left.last().y))} m ${f(px(right.last().x))} ${f(py(right.last().y))} l S\n")
+                }
+            }
             is CadRay, is CadXLine -> {
                 for ((a, b) in GeometryEngine.entityToSegments(entity, doc.blocks)) {
                     sb.append("${f(px(a.x))} ${f(py(a.y))} m ${f(px(b.x))} ${f(py(b.y))} l S\n")
@@ -366,7 +403,7 @@ object CadVectorExporter {
             val m = min(width, height) * 0.02
             w.write("""  <g id="title_block">""" + "\n")
             w.write("""    <rect x="${fmt(m)}" y="${fmt(m)}" width="${fmt(width - m * 2)}" height="${fmt(height - m * 2)}" fill="none" stroke="$tbColor" stroke-width="${fmt(width * 0.002)}" />""" + "\n")
-            w.write("""    <text x="${fmt(m * 1.8)}" y="${fmt(height - m * 1.6)}" fill="$tbColor" font-family="monospace" font-size="${fmt(fontSz)}">${escapeXml("${doc.name} | ${doc.units.shortLabel} | ${plotEntities.size} entities")}</text>""" + "\n")
+            w.write("""    <text x="${fmt(m * 1.8)}" y="${fmt(height - m * 1.6)}" fill="$tbColor" font-family="monospace" font-size="${fmt(fontSz)}">${escapeXml("CAD MASTER | ${doc.name} | ${doc.units.shortLabel} | ${plotEntities.size} entities")}</text>""" + "\n")
             w.write("  </g>\n")
         }
 
@@ -448,6 +485,31 @@ object CadVectorExporter {
                 w.write("""    <line x1="${fmt(sx(entity.p1.x))}" y1="${fmt(sy(entity.p1.y))}" x2="${fmt(sx(entity.dimLinePoint.x))}" y2="${fmt(sy(entity.dimLinePoint.y))}" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw * 0.8)}" />""" + "\n")
                 w.write("""    <line x1="${fmt(sx(entity.p2.x))}" y1="${fmt(sy(entity.p2.y))}" x2="${fmt(sx(entity.dimLinePoint.x))}" y2="${fmt(sy(entity.dimLinePoint.y))}" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw * 0.8)}" />""" + "\n")
                 w.write("""    <text x="${fmt(sx(entity.dimLinePoint.x))}" y="${fmt(sy(entity.dimLinePoint.y))}" fill="$resolvedColor" font-family="monospace" font-size="${fmt(doc.dimensionStyle.textHeight)}">$label</text>""" + "\n")
+            }
+            is CadHatch -> if (entity.boundary.size >= 3) {
+                val ptsStr = entity.boundary.joinToString(" ") { "${fmt(sx(it.x))},${fmt(sy(it.y))}" }
+                if (entity.solidFill) {
+                    w.write("""    <polygon points="$ptsStr" fill="$resolvedColor" fill-opacity="0.35" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw)}"$opacityAttr />""" + "\n")
+                } else {
+                    for ((a, b) in GeometryOperations.generateHatchLines(entity)) {
+                        w.write("""    <line x1="${fmt(sx(a.x))}" y1="${fmt(sy(a.y))}" x2="${fmt(sx(b.x))}" y2="${fmt(sy(b.y))}" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw * 0.7)}" />""" + "\n")
+                    }
+                    w.write("""    <polygon points="$ptsStr" fill="none" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw)}"$opacityAttr />""" + "\n")
+                }
+            }
+            is CadMultiline -> if (entity.points.size >= 2) {
+                val (left, right) = GeometryOperations.multilineOffsetPolygons(entity)
+                val tag = if (entity.isClosed) "polygon" else "polyline"
+                for (chain in listOf(left, right)) {
+                    if (chain.size >= 2) {
+                        val ptsStr = chain.joinToString(" ") { "${fmt(sx(it.x))},${fmt(sy(it.y))}" }
+                        w.write("""    <$tag points="$ptsStr" fill="none" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw)}"$dashAttr$opacityAttr />""" + "\n")
+                    }
+                }
+                if (!entity.isClosed && left.isNotEmpty() && right.isNotEmpty()) {
+                    w.write("""    <line x1="${fmt(sx(left.first().x))}" y1="${fmt(sy(left.first().y))}" x2="${fmt(sx(right.first().x))}" y2="${fmt(sy(right.first().y))}" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw)}" />""" + "\n")
+                    w.write("""    <line x1="${fmt(sx(left.last().x))}" y1="${fmt(sy(left.last().y))}" x2="${fmt(sx(right.last().x))}" y2="${fmt(sy(right.last().y))}" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw)}" />""" + "\n")
+                }
             }
             is CadRay, is CadXLine -> {
                 for ((a, b) in GeometryEngine.entityToSegments(entity, doc.blocks)) {

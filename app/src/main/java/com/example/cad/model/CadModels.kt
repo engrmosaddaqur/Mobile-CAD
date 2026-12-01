@@ -216,6 +216,7 @@ enum class DimensionType(val commandName: String, val label: String) {
     ARC_LENGTH("DIMARC", "Arc Length"),
     CONTINUE("DIMCONTINUE", "Continue"),
     BASELINE("DIMBASELINE", "Baseline"),
+    ORDINATE("DIMORDINATE", "Ordinate"),
     LEADER("LEADER", "Leader"),
     MULTILEADER("MLEADER", "Multileader")
 }
@@ -260,7 +261,7 @@ data class CadLayout(
     val viewportScale: Double = 1.0,
     val titleBlockTitle: String = "ENGINEERING DRAWING",
     val titleBlockDrawingNo: String = "CAD-001",
-    val titleBlockAuthor: String = "MOBILE CAD"
+    val titleBlockAuthor: String = "CAD MASTER"
 )
 
 data class CadBlockDefinition(
@@ -278,7 +279,9 @@ enum class OsnapType(val label: String, val shortCode: String) {
     TANGENT("Tangent", "TAN"),
     NEAREST("Nearest", "NEA"),
     QUADRANT("Quadrant", "QUA"),
-    EXTENSION("Extension", "EXT")
+    EXTENSION("Extension", "EXT"),
+    NODE("Node", "NOD"),
+    PARALLEL("Parallel", "PAR")
 }
 
 data class SnapSettings(
@@ -292,7 +295,9 @@ data class SnapSettings(
         OsnapType.TANGENT,
         OsnapType.NEAREST,
         OsnapType.QUADRANT,
-        OsnapType.EXTENSION
+        OsnapType.EXTENSION,
+        OsnapType.NODE,
+        OsnapType.PARALLEL
     ),
     val gridVisible: Boolean = true,
     val gridSpacing: Double = 10.0,
@@ -309,6 +314,7 @@ data class SnapSettings(
     val polarIncrementDeg: Double = 45.0,
     val osnapTrackingEnabled: Boolean = true,
     val dynamicInput: Boolean = true,
+    val showLineweights: Boolean = false,
     val snapAperturePx: Float = 24f
 ) {
     val effectiveGridX: Double get() = if (gridXSpacing > 0.0) gridXSpacing else gridSpacing
@@ -327,7 +333,8 @@ enum class CanvasBackgroundTheme(val label: String, val backgroundArgb: Long, va
 enum class CadSourceFormat(val extension: String, val label: String) {
     DXF("dxf", "DXF"),
     DWG("dwg", "DWG"),
-    MCAD("dxf", "DXF")
+    CADMASTER("cadmaster", "CADMASTER"),
+    MCAD("cadmaster", "CADMASTER")
 }
 
 data class CadDocument(

@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import android.util.LruCache
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.io.CadExportEngine
+import com.example.cad.io.CadMasterCodec
 import com.example.cad.io.DwgEngine
 import com.example.cad.io.DwgOperationResult
 import com.example.cad.io.DxfParser
@@ -242,27 +243,36 @@ class CadFileRepository(
                     headerSample[2] == '1'.code.toByte() &&
                     headerSample[3] == '0'.code.toByte()
 
+                val isCadMaster = ext == "cadmaster" || ext == "mcad" || CadMasterCodec.isCadMasterPayload(headerSample)
                 val isAsciiDxf = DwgEngine.isAsciiDxfPayload(headerSample)
-                val isDwgFile = (ext == "dwg" || hasDwgSignature) && !isAsciiDxf
+                val isDwgFile = (ext == "dwg" || hasDwgSignature) && !isAsciiDxf && !isCadMaster
 
-                if (isDwgFile) {
-                    val bytes = bis.readBytes()
-                    when (val res = DwgEngine.readDwg(ByteArrayInputStream(bytes), baseName, uri.toString())) {
-                        is DwgOperationResult.Success -> {
-                            val saved = saveDrawingInternal(res.document, clearRecovery = true)
-                            CadImportOutcome.Success(saved)
-                        }
-                        is DwgOperationResult.UnsupportedBinaryDwg -> {
-                            CadImportOutcome.Error(
-                                title = "DWG Compatibility (${res.detectedVersion})",
-                                message = res.diagnosticMessage
-                            )
+                when {
+                    isCadMaster -> {
+                        val parsed = CadMasterCodec.read(bis, baseName, uri.toString())
+                        val saved = saveDrawingInternal(parsed, clearRecovery = true)
+                        CadImportOutcome.Success(saved)
+                    }
+                    isDwgFile -> {
+                        val bytes = bis.readBytes()
+                        when (val res = DwgEngine.readDwg(ByteArrayInputStream(bytes), baseName, uri.toString())) {
+                            is DwgOperationResult.Success -> {
+                                val saved = saveDrawingInternal(res.document, clearRecovery = true)
+                                CadImportOutcome.Success(saved)
+                            }
+                            is DwgOperationResult.UnsupportedBinaryDwg -> {
+                                CadImportOutcome.Error(
+                                    title = "DWG Compatibility (${res.detectedVersion})",
+                                    message = res.diagnosticMessage
+                                )
+                            }
                         }
                     }
-                } else {
-                    val parsed = DxfParser.parse(bis, baseName, uri.toString())
-                    val saved = saveDrawingInternal(parsed, clearRecovery = true)
-                    CadImportOutcome.Success(saved)
+                    else -> {
+                        val parsed = DxfParser.parse(bis, baseName, uri.toString())
+                        val saved = saveDrawingInternal(parsed, clearRecovery = true)
+                        CadImportOutcome.Success(saved)
+                    }
                 }
             }
         } catch (e: Exception) {

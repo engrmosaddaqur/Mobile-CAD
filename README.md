@@ -1,26 +1,32 @@
-# MOBILE CAD
-**Tagline:** *Professional CAD Design in Your Pocket*
+# CAD MASTER
+**Tagline:** *Professional CAD Design & Drafting Software*
 
-MOBILE CAD is a modular, offline-capable 2D CAD drafting and engineering application for Android smartphones and tablets, built with Kotlin, Jetpack Compose, and a custom hardware-accelerated 2D vector CAD rendering & geometry engine.
+CAD MASTER is a cross-platform 2D Computer-Aided Design application for **Android Smartphones**, **Android Tablets**, and **Windows Desktop (Windows 10/11 `.exe`)**, inspired by the classic AutoCAD 2007 workspace while supporting touch gestures, adaptive tablet rails, and hardware-accelerated rendering.
 
-## Architecture Overview
-1. **CAD Data & File Engine (`com.example.cad.model`, `com.example.cad.io`)**:
-   - `CadDocument`, `CadEntity` (`CadLine`, `CadPolyline`, `CadCircle`, `CadArc`, `CadEllipse`, `CadSpline`, `CadPoint`, `CadRay`, `CadXLine`, `CadText`, `CadBlockReference`, `CadDimension`), `CadLayer`, `CadLayout`, `AciColors`.
-   - `DxfParser` & `DxfWriter`: Streaming ASCII DXF (AC1024) reader/writer preserving `$INSUNITS`, `LAYER` tables (color, line type, line weight, freeze/lock/on flags), `BLOCKS` (`INSERT`), and all 2D entities, with diagnostic warnings for unsupported entity types.
-   - `DwgEngine`: Inspects binary DWG version headers (`AC1006`–`AC1032`), parses DXF-wrapped DWG payloads directly, and provides the `DwgSdkBridge` JNI adapter for linking native **LibreDWG** (`liblibredwg_jni.so`) or **ODA Drawings SDK** libraries in `app/src/main/jniLibs/<abi>/`.
-   - `CadExportEngine` & `CadVectorExporter`: Configurable export to Vector PDF (`A4`/`A3`/`Letter`, Portrait/Landscape), layered W3C SVG 1.1, high-resolution PNG/JPG (`1280px`/`2048px`/`4K`), monochrome/color plot styles, plottable-layer filtering, and DXF.
-2. **Geometry & Precision Snap Engine (`com.example.cad.geometry`)**:
-   - `GeometryEngine` & `GeometryOperations`: Exact analytic 2D intersections (Line-Line, Line-Circle, Line-Arc, Circle-Circle, Circle-Arc, Arc-Arc, Blocks), hit testing, Window/Crossing selection, Move, Copy, Rotate, Mirror, Offset, Trim, Extend, Stretch, Fillet, Chamfer, Scale, Rectangular/Polar Array, Explode, Join, Break, Grip editing, and Associative Dimension updates.
-   - `SnapEngine`: Endpoint, Midpoint, Center, analytic Intersection, Perpendicular, Tangent, Nearest, Quadrant, Extension, Grid Snap, Ortho Mode, and Polar Tracking.
-3. **CAD Rendering Engine (`com.example.cad.render`)**:
-   - `ViewportState` & `CadCanvasRenderer`: Frustum-culled Compose `Canvas` rendering with anchored pinch-zoom, mouse wheel zoom, middle-mouse pan, adaptive grid, UCS triad, Paper Space title blocks, grips, OSNAP markers/badges, and live tool previews.
-4. **Workspace Engines & UI (`com.example.cad.engine`, `com.example.ui`)**:
-   - `CadWorkspaceViewModel`, `CadToolExecutor`, `CommandProcessor` (AutoCAD-inspired CLI), `LayerManagerService`, `UndoRedoManager`, Room-backed `CadFileRepository` with auto-save crash recovery and backup-before-overwrite, and `UserPreferencesRepository` (DataStore).
+## Core Architecture
+1. **Shared CAD Core Engine (`com.example.cad.{model,geometry,engine,io}`)**
+   - **Entities (`CadEntities.kt`)**: `CadLine`, `CadPolyline`, `CadCircle`, `CadArc`, `CadEllipse`, `CadSpline`, `CadPoint`, `CadRay`, `CadXLine`, `CadMultiline`, `CadHatch`, `CadText` (Single & Multiline `MTEXT`), `CadBlockReference`, and `CadDimension` (Linear, Aligned, Angular, Radius, Diameter, Arc Length, Continue, Baseline, Ordinate, Leader, Multileader).
+   - **Geometry & Modifications (`GeometryEngine`, `GeometryOperations`)**: Analytic intersections (line/arc/circle), Window & Crossing selection, Move, Copy, Rotate, Scale, Mirror, Offset, Trim, Extend, Fillet, Chamfer, Stretch, Break, Join, Explode, Rectangular/Polar Array, Align, Lengthen, Erase, boundary detection, and associative dimension updates.
+   - **Precision Snapping (`SnapEngine`)**: Endpoint, Midpoint, Center, Quadrant, Intersection, Perpendicular, Tangent, Nearest, Extension, Node, Parallel, OTRACK alignment, Ortho, Polar tracking, Grid Snap, and touch snap candidate cycling & hysteresis.
+   - **Command Line (`CommandProcessor`, `CadToolExecutor`)**: Interactive CLI supporting command aliases, macros, coordinate entry (`X,Y`, `@DX,DY`, `@DIST<ANGLE`), and `UndoRedoManager` transactions.
+   - **File I/O (`CadMasterCodec`, `DxfParser`, `DxfWriter`, `DwgEngine`, `CadVectorExporter`)**:
+     - `.cadmaster` native lossless archive format.
+     - Streaming AC1024 DXF reader & writer preserving layers, ACI colors, linetypes, lineweights, blocks, units, hatches, multilines, MText, and dimensions.
+     - Vector PDF, SVG 1.1, and high-resolution PNG / JPG export with Paper Space title block and plot style configuration.
+     - Binary DWG version header detection (`AC1012`–`AC1032`), DXF-wrapped DWG direct reading, and JNI bridge (`DefaultDwgSdkBridge`) for LibreDWG / ODA Drawings SDK.
 
-## Building & Testing
-- Build Debug APK: `gradle :app:assembleDebug`
-- Run Android Unit & Robolectric Tests: `gradle :app:testDebugUnitTest`
-- Run Windows / Desktop CAD App (JVM): `gradle :desktop:run`
-- Build Desktop Distribution & Tests: `gradle :desktop:test :desktop:installDist`
-- Automated GitHub Releases (Android APK + Windows `.exe` together): Built and published synchronously via `.github/workflows/build-and-release.yml`, producing `MOBILE_CAD-debug.apk`, standalone `MOBILE_CAD-Setup-1.0.0.exe`, and portable `MOBILE_CAD-windows-x64.zip` (`MOBILE CAD.exe`) together in the `latest` GitHub Release.
-- Adding Binary DWG Native SDK: Place compiled ABI libraries (`liblibredwg_jni.so` or ODA JNI wrapper implementing `DefaultDwgSdkBridge.convertDwgToDxf` / `convertDxfToDwg`) under `app/src/main/jniLibs/arm64-v8a/` and `app/src/main/jniLibs/x86_64/`.
+2. **Platform Workspaces**
+   - **Windows Desktop (`:desktop` module — Swing + Java2D)**: AutoCAD 2007 Classic chrome featuring custom vector toolbar artwork (`DesktopToolbarIcons`), 12-menu bar, Standard toolbar, side-by-side collapsible left `DRAW` & `MODIFY` vertical toolbars, right `DIMENSION` toolbar, dockable/collapsible right panels (Layers, Properties, Blocks Manager, Design Properties, Drawing Explorer), central black Model Space with `Model | Layout 1 | Layout 2` tabs, scrollable CLI, and precision status bar (`SNAP`, `GRID`, `ORTHO`, `POLAR`, `OSNAP`, `OTRACK`, `LWT`, `DYN`, `UNITS`).
+   - **Android Tablet & Phone (`:app` module — Jetpack Compose Material 3)**: `BoxWithConstraints` adaptive workspace (`>= 600.dp` Classic Tablet layout with collapsible Draw/Modify/Dimension rails + dockable side panel; `< 600.dp` mobile-first layout with gesture-optimized canvas, touch snap loupe, and collapsible bottom sheet), Room-backed recent drawings + auto-save recovery, and DataStore preferences.
+
+## Documentation
+- [User Manual](docs/USER_MANUAL.md)
+- [File Formats & DWG Support](docs/FILE_FORMATS.md)
+- [Testing & Verification Report](docs/TESTING_REPORT.md)
+
+## Building & Running
+- **Build Android Debug APK & AAB:** `gradle :app:assembleDebug :app:bundleDebug`
+- **Run Android Unit Tests:** `gradle :app:testDebugUnitTest`
+- **Run Windows/JVM Desktop App:** `gradle :desktop:run`
+- **Run Desktop Unit Tests & Stage Dist:** `gradle :desktop:test :desktop:installDist`
+- **Automated CI/CD Releases:** `.github/workflows/build-and-release.yml` builds and publishes synchronized `CAD_MASTER-debug.apk`, `CAD_MASTER-debug.aab`, `CAD_MASTER-Setup-1.0.0.exe`, and `CAD_MASTER-windows-x64.zip` (`CAD MASTER.exe`) on every push.

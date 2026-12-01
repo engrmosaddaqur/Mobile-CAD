@@ -212,13 +212,14 @@ object SnapEngine {
             return TouchSnapResolution(snap = snapped, candidates = sortedCandidates)
         }
 
-        // Fall back to Ortho / Polar / Extension / Grid constraints when no OSNAP locked
+        // Fall back to Ortho / Polar / OTRACK / Extension / Grid constraints when no OSNAP locked
         val constrained = resolveConstraintFallback(
             rawWorldPoint = rawWorldPoint,
             anchorPoint = anchorPoint,
             visibleNearbyEntities = visibleNearbyEntities,
             snapSettings = snapSettings,
-            snapToleranceWorld = snapToleranceWorld
+            snapToleranceWorld = snapToleranceWorld,
+            previousSnap = previousSnap
         )
         return TouchSnapResolution(snap = constrained, candidates = sortedCandidates)
     }
@@ -312,7 +313,8 @@ object SnapEngine {
         anchorPoint: Vec2?,
         visibleNearbyEntities: List<CadEntity>,
         snapSettings: SnapSettings,
-        snapToleranceWorld: Double
+        snapToleranceWorld: Double,
+        previousSnap: SnapResult? = null
     ): SnapResult {
         var constrained = rawWorldPoint
         var trackingGuide: Pair<Vec2, Vec2>? = null
@@ -339,6 +341,26 @@ object SnapEngine {
                         constrained = Vec2.fromPolar(anchorPoint, dist, nearestPolar)
                         val farGuide = Vec2.fromPolar(anchorPoint, dist + 200.0, nearestPolar)
                         trackingGuide = anchorPoint to farGuide
+                    }
+                }
+            }
+        }
+
+        // OTRACK (Object Snap Tracking) horizontal/vertical alignment from nearby key points or previous snap
+        if (snapSettings.osnapTrackingEnabled && snapSettings.osnapEnabled && trackingGuide == null) {
+            val trackPt = previousSnap?.takeIf { it.osnapType != null }?.point ?: anchorPoint
+            if (trackPt != null && trackPt.distanceTo(constrained) > snapToleranceWorld * 0.4) {
+                val dx = abs(constrained.x - trackPt.x)
+                val dy = abs(constrained.y - trackPt.y)
+                val trackTol = snapToleranceWorld * 0.45
+                when {
+                    dx < trackTol && dx <= dy -> {
+                        constrained = Vec2(trackPt.x, constrained.y)
+                        trackingGuide = trackPt to constrained
+                    }
+                    dy < trackTol -> {
+                        constrained = Vec2(constrained.x, trackPt.y)
+                        trackingGuide = trackPt to constrained
                     }
                 }
             }
@@ -382,13 +404,15 @@ object SnapEngine {
     }
 
     private fun snapPriority(type: OsnapType?): Int = when (type) {
-        OsnapType.ENDPOINT -> 9
-        OsnapType.INTERSECTION -> 8
+        OsnapType.ENDPOINT -> 10
+        OsnapType.INTERSECTION -> 9
+        OsnapType.NODE -> 8
         OsnapType.MIDPOINT -> 7
         OsnapType.CENTER -> 6
         OsnapType.QUADRANT -> 5
         OsnapType.PERPENDICULAR -> 4
         OsnapType.TANGENT -> 3
+        OsnapType.PARALLEL -> 3
         OsnapType.EXTENSION -> 2
         OsnapType.NEAREST -> 1
         null -> 0
@@ -418,6 +442,17 @@ object SnapEngine {
                         val t = (anchor - entity.start).dot(ab) / lenSq
                         if (t in 0.0..1.0) {
                             out.add(OsnapType.PERPENDICULAR to (entity.start + ab * t))
+                        }
+                    }
+                }
+                if (OsnapType.PARALLEL in enabled && anchor != null) {
+                    val dir = (entity.end - entity.start).normalized()
+                    val v = cursor - anchor
+                    val dist = v.length()
+                    if (dist > 1e-4) {
+                        val proj = anchor + dir * v.dot(dir)
+                        if (proj.distanceTo(cursor) < max(3.0, dist * 0.12)) {
+                            out.add(OsnapType.PARALLEL to proj)
                         }
                     }
                 }
@@ -532,6 +567,9 @@ object SnapEngine {
                 }
             }
             is CadPoint -> {
+                if (OsnapType.NODE in enabled) {
+                    out.add(OsnapType.NODE to entity.position)
+                }
                 if (OsnapType.ENDPOINT in enabled || OsnapType.NEAREST in enabled) {
                     out.add(OsnapType.ENDPOINT to entity.position)
                 }
@@ -569,6 +607,18 @@ object SnapEngine {
             is CadText -> {
                 if (OsnapType.ENDPOINT in enabled) {
                     out.add(OsnapType.ENDPOINT to entity.position)
+                }
+            }
+            is CadHatch -> {
+                if (OsnapType.ENDPOINT in enabled) entity.boundary.forEach { out.add(OsnapType.ENDPOINT to it) }
+            }
+            is CadMultiline -> {
+                if (OsnapType.ENDPOINT in enabled) entity.points.forEach { out.add(OsnapType.ENDPOINT to it) }
+                if (OsnapType.MIDPOINT in enabled && entity.points.size >= 2) {
+                    val count = if (entity.isClosed) entity.points.size else entity.points.size - 1
+                    for (i in 0 until count) {
+                        out.add(OsnapType.MIDPOINT to (entity.points[i] + entity.points[(i + 1) % entity.points.size]) * 0.5)
+                    }
                 }
             }
         }

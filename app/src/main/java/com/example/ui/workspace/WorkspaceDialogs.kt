@@ -24,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
+import com.example.cad.model.CadEntity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -561,6 +563,15 @@ private fun OsnapSymbolGlyph(type: OsnapType, modifier: Modifier = Modifier) {
                 drawLine(c, Offset(pad, pad), Offset(w - pad, h - pad), strokeWidth = 2.2f)
                 drawLine(c, Offset(w - pad, pad), Offset(pad, h - pad), strokeWidth = 2.2f)
             }
+            OsnapType.NODE -> {
+                drawCircle(c, radius = (w - pad * 3) * 0.4f, style = stroke)
+                drawLine(c, Offset(pad, pad), Offset(w - pad, h - pad), strokeWidth = 2.2f)
+                drawLine(c, Offset(pad, h - pad), Offset(w - pad, pad), strokeWidth = 2.2f)
+            }
+            OsnapType.PARALLEL -> {
+                drawLine(c, Offset(pad, h * 0.72f), Offset(w * 0.72f, pad), strokeWidth = 2.4f)
+                drawLine(c, Offset(w * 0.28f, h - pad), Offset(w - pad, h * 0.28f), strokeWidth = 2.4f)
+            }
         }
     }
 }
@@ -850,7 +861,8 @@ fun UnitSettingsDialog(
 fun PlaceTextDialog(
     doc: CadDocument,
     position: Vec2,
-    onConfirm: (text: String, height: Double, rotationDeg: Double, styleName: String, alignment: CadTextAlignment) -> Unit,
+    isMultilineInitial: Boolean = false,
+    onConfirm: (text: String, height: Double, rotationDeg: Double, styleName: String, alignment: CadTextAlignment, isMultiline: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val activeStyle = doc.textStyleByName(doc.currentTextStyleName)
@@ -859,11 +871,12 @@ fun PlaceTextDialog(
     var heightStr by remember { mutableStateOf(activeStyle.height.toString()) }
     var rotStr by remember { mutableStateOf("0") }
     var alignment by remember { mutableStateOf(activeStyle.alignment) }
+    var isMultiline by remember(position, isMultilineInitial) { mutableStateOf(isMultilineInitial) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("place_text_dialog"),
-        title = { Text("Place Drawing Text") },
+        title = { Text(if (isMultiline) "Place Multiline Text (MTEXT)" else "Place Drawing Text (TEXT)") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -875,11 +888,18 @@ fun PlaceTextDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = CadCyan
                 )
+                FilterChip(
+                    selected = isMultiline,
+                    onClick = { isMultiline = !isMultiline },
+                    label = { Text("Multiline Text (MTEXT)") }
+                )
                 OutlinedTextField(
                     value = textContent,
                     onValueChange = { textContent = it },
-                    label = { Text("Text Content") },
-                    singleLine = true,
+                    label = { Text(if (isMultiline) "Multiline Text Content" else "Text Content") },
+                    singleLine = !isMultiline,
+                    minLines = if (isMultiline) 3 else 1,
+                    maxLines = if (isMultiline) 6 else 1,
                     modifier = Modifier.fillMaxWidth().testTag("place_text_input")
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -913,7 +933,7 @@ fun PlaceTextDialog(
                 onClick = {
                     val h = heightStr.toDoubleOrNull() ?: activeStyle.height
                     val rot = rotStr.toDoubleOrNull() ?: 0.0
-                    onConfirm(textContent, h, rot, styleName, alignment)
+                    onConfirm(textContent, h, rot, styleName, alignment, isMultiline)
                 },
                 enabled = textContent.isNotBlank(),
                 modifier = Modifier.testTag("place_text_confirm_btn")
@@ -1083,10 +1103,10 @@ fun ExportConfigDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (config.format == ExportFormat.DXF) {
-                                "Exports complete AC1024 ASCII DXF with all layers, blocks, text styles, dimension styles, and units."
-                            } else {
-                                "Requires native LibreDWG / ODA SDK linked in jniLibs for binary DWG writing."
+                            text = when (config.format) {
+                                ExportFormat.CADMASTER -> "Exports lossless native .cadmaster archive preserving all hatches, multilines, MText, blocks, layers, layouts, and styles."
+                                ExportFormat.DXF -> "Exports complete AC1024 ASCII DXF with all layers, blocks, text styles, dimension styles, and units."
+                                else -> "Requires native LibreDWG / ODA SDK linked in jniLibs for binary DWG writing."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1174,5 +1194,298 @@ fun SaveAsDialog(
         },
         confirmButton = { Button(onClick = { onConfirm(name) }) { Text("Save Copy") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BlockManagerDialog(
+    doc: CadDocument,
+    selectedCount: Int,
+    onCreateBlock: (String) -> Unit,
+    onStartInsertBlock: (String) -> Unit,
+    onDeleteBlock: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("Block_${doc.blocks.size + 1}") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("block_manager_dialog"),
+        title = { Text("Block Manager (BLOCK)") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("New Block Name") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            if (name.isNotBlank()) {
+                                onCreateBlock(name.trim())
+                                name = "Block_${doc.blocks.size + 2}"
+                            }
+                        },
+                        enabled = selectedCount > 0 && name.isNotBlank()
+                    ) { Text("Create ($selectedCount)") }
+                }
+                if (doc.blocks.isEmpty()) {
+                    Text(
+                        "No blocks defined yet. Select drawing entities first, then create a reusable block.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    doc.blocks.values.forEach { blk ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(blk.name, style = MaterialTheme.typography.titleSmall)
+                                    Text("${blk.entities.size} entities", style = MaterialTheme.typography.labelSmall, color = CadCyan)
+                                }
+                                TextButton(onClick = { onStartInsertBlock(blk.name); onDismiss() }) { Text("Insert") }
+                                IconButton(onClick = { onDeleteBlock(blk.name) }) {
+                                    Icon(Icons.Default.DeleteOutline, "Delete block ${blk.name}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun InsertBlockDialog(
+    doc: CadDocument,
+    initialBlockName: String,
+    initialScale: Double,
+    initialRotationDeg: Double,
+    onConfirmInsert: (blockName: String, insertionPoint: Vec2?, scale: Double, rotationDeg: Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val blockNames = remember(doc.blocks) { doc.blocks.keys.toList() }
+    var selectedBlock by remember(doc.blocks, initialBlockName) {
+        mutableStateOf(initialBlockName.takeIf { it in doc.blocks } ?: blockNames.firstOrNull().orEmpty())
+    }
+    var scaleStr by remember { mutableStateOf(initialScale.toString()) }
+    var rotStr by remember { mutableStateOf(initialRotationDeg.toString()) }
+    var xStr by remember { mutableStateOf("0") }
+    var yStr by remember { mutableStateOf("0") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("insert_block_dialog"),
+        title = { Text("Insert Block (INSERT)") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (blockNames.isEmpty()) {
+                    Text(
+                        "No blocks exist in this drawing yet. Select geometry and run BLOCK to create one.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text("Select Block", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        blockNames.forEach { bName ->
+                            FilterChip(
+                                selected = selectedBlock == bName,
+                                onClick = { selectedBlock = bName },
+                                label = { Text(bName) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = scaleStr, onValueChange = { scaleStr = it }, label = { Text("Scale") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = rotStr, onValueChange = { rotStr = it }, label = { Text("Rotation°") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = xStr, onValueChange = { xStr = it }, label = { Text("Direct X") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = yStr, onValueChange = { yStr = it }, label = { Text("Direct Y") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (blockNames.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = {
+                        onConfirmInsert(
+                            selectedBlock,
+                            null,
+                            scaleStr.toDoubleOrNull()?.coerceIn(0.01, 1000.0) ?: 1.0,
+                            rotStr.toDoubleOrNull() ?: 0.0
+                        )
+                    }) { Text("Tap to Place") }
+                    Button(onClick = {
+                        onConfirmInsert(
+                            selectedBlock,
+                            Vec2(xStr.toDoubleOrNull() ?: 0.0, yStr.toDoubleOrNull() ?: 0.0),
+                            scaleStr.toDoubleOrNull()?.coerceIn(0.01, 1000.0) ?: 1.0,
+                            rotStr.toDoubleOrNull() ?: 0.0
+                        )
+                    }) { Text("Insert") }
+                }
+            } else {
+                Button(onClick = onDismiss) { Text("OK") }
+            }
+        },
+        dismissButton = {
+            if (blockNames.isNotEmpty()) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
+}
+
+@Composable
+fun DesignPropertiesDialog(
+    doc: CadDocument,
+    onApply: (
+        drawingName: String,
+        projectGroup: String,
+        titleBlockTitle: String,
+        titleBlockDrawingNo: String,
+        titleBlockAuthor: String,
+        paperWidthMm: Double,
+        paperHeightMm: Double
+    ) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val layout = doc.activeLayout
+    var name by remember(doc.id, doc.name) { mutableStateOf(doc.name) }
+    var group by remember(doc.id, doc.projectGroup) { mutableStateOf(doc.projectGroup) }
+    var tbTitle by remember(layout.id) { mutableStateOf(layout.titleBlockTitle) }
+    var tbNo by remember(layout.id) { mutableStateOf(layout.titleBlockDrawingNo) }
+    var tbAuthor by remember(layout.id) { mutableStateOf(layout.titleBlockAuthor) }
+    var paperW by remember(layout.id) { mutableStateOf(layout.paperWidthMm.toString()) }
+    var paperH by remember(layout.id) { mutableStateOf(layout.paperHeightMm.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("design_properties_dialog"),
+        title = { Text("Design Properties (${layout.name})") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Drawing Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = group, onValueChange = { group = it }, label = { Text("Project Group") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = tbTitle, onValueChange = { tbTitle = it }, label = { Text("Title Block Heading") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = tbNo, onValueChange = { tbNo = it }, label = { Text("Drawing No.") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = tbAuthor, onValueChange = { tbAuthor = it }, label = { Text("Author") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = paperW, onValueChange = { paperW = it }, label = { Text("Paper W (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = paperH, onValueChange = { paperH = it }, label = { Text("Paper H (mm)") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Text(
+                    "Entities: ${doc.entities.size} • Layers: ${doc.layers.size} • Blocks: ${doc.blocks.size}",
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CadCyan
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                onApply(
+                    name,
+                    group,
+                    tbTitle,
+                    tbNo,
+                    tbAuthor,
+                    paperW.toDoubleOrNull() ?: layout.paperWidthMm,
+                    paperH.toDoubleOrNull() ?: layout.paperHeightMm
+                )
+                onDismiss()
+            }) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun DrawingExplorerDialog(
+    doc: CadDocument,
+    onFocusEntity: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(doc.entities, query) {
+        doc.entities.filter { e ->
+            val typeName = (e::class.simpleName ?: "").removePrefix("Cad")
+            query.isBlank() ||
+                typeName.contains(query, ignoreCase = true) ||
+                e.layerName.contains(query, ignoreCase = true) ||
+                (e is CadEntity.CadText && e.text.contains(query, ignoreCase = true)) ||
+                (e is CadEntity.CadBlockReference && e.blockName.contains(query, ignoreCase = true))
+        }.take(60)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("drawing_explorer_dialog"),
+        title = { Text("Drawing Explorer (${doc.entities.size})") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    leadingIcon = { Icon(Icons.Default.Search, null) },
+                    placeholder = { Text("Filter by type, layer, text...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (filtered.isEmpty()) {
+                    Text("No matching entities.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    filtered.forEach { entity ->
+                        val typeName = (entity::class.simpleName ?: "Entity").removePrefix("Cad")
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (entity.isSelected) CadCyan.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onFocusEntity(entity.id)
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(typeName, style = MaterialTheme.typography.titleSmall)
+                                Text("Layer: ${entity.layerName}", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall, color = CadCyan)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }

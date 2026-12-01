@@ -1,4 +1,4 @@
-name: Build & Release MOBILE CAD (APK + Windows EXE)
+name: Build & Release CAD MASTER (APK + AAB + Windows EXE)
 
 on:
   push:
@@ -8,12 +8,12 @@ permissions:
   contents: write
 
 concurrency:
-  group: mobile-cad-release-${{ github.ref }}
+  group: cad-master-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-apk:
-    name: Build Android APK
+    name: Build Android APK & AAB
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -71,19 +71,19 @@ jobs:
 
           if [ -n "$SDKMANAGER" ]; then
             echo "Using sdkmanager: $SDKMANAGER (SDK_DIR=$SDK_DIR)"
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "cmdline-tools;latest" >/dev/null 2>&1 || true
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "cmdline-tools;latest" >/dev/null 2>&1 || true
             if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
               SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
             fi
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
-            "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || true
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
+            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || true
 
             EXTRA_PKGS=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | tr -d '\r' | grep -oE '(platforms;android-36\.[0-9]+|build-tools;36\.[0-9]+\.[0-9]+)' | sort -u || true)
             for PKG in $EXTRA_PKGS; do
               echo "Ensuring SDK package: $PKG"
-              "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$PKG" || true
+              (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$PKG" || true
             done
           fi
 
@@ -102,20 +102,31 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run Engine Unit Tests & Build Debug APK
+      - name: Run Engine Unit Tests & Build Debug APK + AAB
         run: |
           set -e
-          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
+          AAB_PATH=$(find app/build/outputs/bundle/debug -name "*.aab" -type f | head -n 1 || true)
+          test -n "$AAB_PATH"
+          test -s "$AAB_PATH"
           mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk release-assets/MOBILE_CAD-debug.apk
-          ls -lh release-assets/MOBILE_CAD-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/CAD_MASTER-debug.apk
+          cp "$AAB_PATH" release-assets/CAD_MASTER-debug.aab
+          ls -lh release-assets/CAD_MASTER-debug.apk release-assets/CAD_MASTER-debug.aab
 
       - name: Upload APK Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MOBILE_CAD-debug-apk
-          path: release-assets/MOBILE_CAD-debug.apk
+          name: CAD_MASTER-debug-apk
+          path: release-assets/CAD_MASTER-debug.apk
+          if-no-files-found: error
+
+      - name: Upload AAB Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CAD_MASTER-debug-aab
+          path: release-assets/CAD_MASTER-debug.aab
           if-no-files-found: error
 
   build-windows-exe:
@@ -151,7 +162,7 @@ jobs:
           }
           $ErrorActionPreference = 'Stop'
           gradle --version
-          if ($LASTEXITCODE -ne 0) { throw "Gradle check failed" }
+          if ($LASTEXITCODE -ne 0) { throw "Gradle check failed with exit code $LASTEXITCODE" }
 
       - name: Test and Stage Windows Desktop Distribution
         shell: pwsh
@@ -164,9 +175,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $distDir = "desktop/build/install/MOBILE CAD/lib"
+          $distDir = "desktop/build/install/CAD MASTER/lib"
           $stagingInput = "desktop/build/jpackage-input"
           $outDir = "desktop/build/windows-exe"
+          $icoPath = (Join-Path (Resolve-Path "desktop/build").Path "cadmaster.ico")
+
           if (-not (Test-Path $distDir)) {
             throw "Expected desktop distribution directory not found at $distDir"
           }
@@ -175,32 +188,81 @@ jobs:
           New-Item -ItemType Directory -Path $stagingInput -Force | Out-Null
           Copy-Item -Path "$distDir/*" -Destination $stagingInput -Recurse -Force
 
-          & jpackage `
-            --type app-image `
-            --name "MOBILE CAD" `
-            --input $stagingInput `
-            --main-jar "mobile-cad-desktop.jar" `
-            --main-class "com.example.desktop.MobileCadWindowsAppKt" `
-            --app-version "1.0.0" `
-            --vendor "MOBILE CAD" `
-            --dest $outDir
+          $pngSrc = "desktop/src/main/resources/cadmaster_icon.png"
+          $useIcon = $false
+          if (Test-Path $pngSrc) {
+            try {
+              Add-Type -AssemblyName System.Drawing
+              $srcBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path $pngSrc).Path)
+              $resized = New-Object System.Drawing.Bitmap(256, 256)
+              $g = [System.Drawing.Graphics]::FromImage($resized)
+              $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+              $g.DrawImage($srcBmp, 0, 0, 256, 256)
+              $g.Dispose()
+              $msPng = New-Object System.IO.MemoryStream
+              $resized.Save($msPng, [System.Drawing.Imaging.ImageFormat]::Png)
+              $pngBytes = $msPng.ToArray()
+              $msPng.Dispose()
+              $resized.Dispose()
+              $srcBmp.Dispose()
+
+              $fs = [System.IO.File]::Open($icoPath, [System.IO.FileMode]::Create)
+              $bw = New-Object System.IO.BinaryWriter($fs)
+              $bw.Write([UInt16]0)
+              $bw.Write([UInt16]1)
+              $bw.Write([UInt16]1)
+              $bw.Write([Byte]0)
+              $bw.Write([Byte]0)
+              $bw.Write([Byte]0)
+              $bw.Write([Byte]0)
+              $bw.Write([UInt16]1)
+              $bw.Write([UInt16]32)
+              $bw.Write([UInt32]$pngBytes.Length)
+              $bw.Write([UInt32]22)
+              $bw.Write($pngBytes)
+              $bw.Flush()
+              $bw.Close()
+              $fs.Close()
+              if (Test-Path $icoPath) { $useIcon = $true }
+            } catch {
+              Write-Warning "Icon conversion skipped; continuing without custom ICO: $($_.Exception.Message)"
+              $useIcon = $false
+            }
+          }
+
+          $jpackageArgs = @(
+            "--type", "app-image",
+            "--name", "CAD MASTER",
+            "--input", $stagingInput,
+            "--main-jar", "cad-master-desktop.jar",
+            "--main-class", "com.example.desktop.MobileCadWindowsAppKt",
+            "--app-version", "1.0.0",
+            "--vendor", "CAD MASTER",
+            "--dest", $outDir
+          )
+          if ($useIcon) {
+            $jpackageArgs += @("--icon", $icoPath)
+          }
+
+          & jpackage @jpackageArgs
           if ($LASTEXITCODE -ne 0) {
             throw "jpackage failed with exit code $LASTEXITCODE"
           }
-          $exePath = Join-Path $outDir "MOBILE CAD/MOBILE CAD.exe"
+          $exePath = Join-Path $outDir "CAD MASTER/CAD MASTER.exe"
           if (-not (Test-Path $exePath)) {
             throw "Expected executable not found at $exePath"
           }
-          Compress-Archive -Path "$outDir/MOBILE CAD" -DestinationPath "desktop/build/MOBILE_CAD-windows-x64.zip" -Force
-          Get-Item "desktop/build/MOBILE_CAD-windows-x64.zip" | Select-Object Name, Length
+          Compress-Archive -Path "$outDir/CAD MASTER" -DestinationPath "desktop/build/CAD_MASTER-windows-x64.zip" -Force
+          Get-Item "desktop/build/CAD_MASTER-windows-x64.zip" | Select-Object Name, Length
 
       - name: Build Standalone Windows Installer (.exe)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $appImageDir = (Resolve-Path "desktop/build/windows-exe/MOBILE CAD").Path
+          $appImageDir = (Resolve-Path "desktop/build/windows-exe/CAD MASTER").Path
           $buildOutDir = (Resolve-Path "desktop/build").Path
-          $setupExe = Join-Path $buildOutDir "MOBILE_CAD-Setup-1.0.0.exe"
+          $setupExe = Join-Path $buildOutDir "CAD_MASTER-Setup-1.0.0.exe"
+          $icoPath = Join-Path $buildOutDir "cadmaster.ico"
           if (Test-Path $setupExe) { Remove-Item -Force $setupExe }
 
           $isccCandidates = @(
@@ -224,23 +286,28 @@ jobs:
           $builtInstaller = $false
           if ($iscc -and (Test-Path $iscc)) {
             Write-Host "Compiling Windows installer with Inno Setup: $iscc"
-            $issPath = Join-Path $buildOutDir "mobile-cad-installer.iss"
+            $issPath = Join-Path $buildOutDir "cad-master-installer.iss"
             $issLines = @(
               "[Setup]",
-              "AppName=MOBILE CAD",
+              "AppName=CAD MASTER",
               "AppVersion=1.0.0",
-              "AppPublisher=MOBILE CAD",
-              "DefaultDirName={autopf}\MOBILE CAD",
-              "DefaultGroupName=MOBILE CAD",
+              "AppPublisher=CAD MASTER",
+              "DefaultDirName={autopf}\CAD MASTER",
+              "DefaultGroupName=CAD MASTER",
               "OutputDir=$buildOutDir",
-              "OutputBaseFilename=MOBILE_CAD-Setup-1.0.0",
+              "OutputBaseFilename=CAD_MASTER-Setup-1.0.0",
               "Compression=lzma2",
               "SolidCompression=yes",
               "ArchitecturesAllowed=x64",
               "ArchitecturesInstallIn64BitMode=x64",
               "PrivilegesRequired=lowest",
               "PrivilegesRequiredOverridesAllowed=dialog",
-              "WizardStyle=modern",
+              "WizardStyle=modern"
+            )
+            if (Test-Path $icoPath) {
+              $issLines += "SetupIconFile=$icoPath"
+            }
+            $issLines += @(
               "",
               "[Tasks]",
               "Name: `"desktopicon`"; Description: `"{cm:CreateDesktopIcon}`"; GroupDescription: `"{cm:AdditionalIcons}`"",
@@ -249,11 +316,11 @@ jobs:
               "Source: `"$appImageDir\*`"; DestDir: `"{app}`"; Flags: ignoreversion recursesubdirs createallsubdirs",
               "",
               "[Icons]",
-              "Name: `"{group}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"",
-              "Name: `"{autodesktop}\MOBILE CAD`"; Filename: `"{app}\MOBILE CAD.exe`"; Tasks: desktopicon",
+              "Name: `"{group}\CAD MASTER`"; Filename: `"{app}\CAD MASTER.exe`"",
+              "Name: `"{autodesktop}\CAD MASTER`"; Filename: `"{app}\CAD MASTER.exe`"; Tasks: desktopicon",
               "",
               "[Run]",
-              "Filename: `"{app}\MOBILE CAD.exe`"; Description: `"{cm:LaunchProgram,MOBILE CAD}`"; Flags: nowait postinstall skipifsilent"
+              "Filename: `"{app}\CAD MASTER.exe`"; Description: `"{cm:LaunchProgram,CAD MASTER}`"; Flags: nowait postinstall skipifsilent"
             )
             $issLines | Set-Content -Path $issPath -Encoding ASCII
             $prevPref = $ErrorActionPreference
@@ -278,14 +345,14 @@ jobs:
               if ($cmdNsis) { $makensis = $cmdNsis.Source }
             }
             if (-not $makensis) {
-              throw "Neither Inno Setup (ISCC.exe) nor NSIS (makensis.exe) is available to package MOBILE_CAD-Setup-1.0.0.exe"
+              throw "Neither Inno Setup (ISCC.exe) nor NSIS (makensis.exe) is available to package CAD_MASTER-Setup-1.0.0.exe"
             }
             Write-Host "Compiling Windows installer with NSIS: $makensis"
-            $nsiPath = Join-Path $buildOutDir "mobile-cad-installer.nsi"
+            $nsiPath = Join-Path $buildOutDir "cad-master-installer.nsi"
             $nsiLines = @(
-              'Name "MOBILE CAD 1.0.0"',
+              'Name "CAD MASTER 1.0.0"',
               "OutFile `"$setupExe`"",
-              'InstallDir "$LOCALAPPDATA\Programs\MOBILE CAD"',
+              'InstallDir "$LOCALAPPDATA\Programs\CAD MASTER"',
               'RequestExecutionLevel user',
               'SetCompressor /SOLID lzma',
               'Page directory',
@@ -294,16 +361,16 @@ jobs:
               'UninstPage instfiles',
               'Section "Install"',
               '  SetOutPath "$INSTDIR"',
-              "  File /r `"$appImageDir\*.*`"",
+              "  File /r `"$appImageDir\*`"",
               '  WriteUninstaller "$INSTDIR\Uninstall.exe"',
-              '  CreateDirectory "$SMPROGRAMS\MOBILE CAD"',
-              '  CreateShortCut "$SMPROGRAMS\MOBILE CAD\MOBILE CAD.lnk" "$INSTDIR\MOBILE CAD.exe"',
-              '  CreateShortCut "$SMPROGRAMS\MOBILE CAD\Uninstall.lnk" "$INSTDIR\Uninstall.exe"',
-              '  CreateShortCut "$DESKTOP\MOBILE CAD.lnk" "$INSTDIR\MOBILE CAD.exe"',
+              '  CreateDirectory "$SMPROGRAMS\CAD MASTER"',
+              '  CreateShortCut "$SMPROGRAMS\CAD MASTER\CAD MASTER.lnk" "$INSTDIR\CAD MASTER.exe"',
+              '  CreateShortCut "$SMPROGRAMS\CAD MASTER\Uninstall.lnk" "$INSTDIR\Uninstall.exe"',
+              '  CreateShortCut "$DESKTOP\CAD MASTER.lnk" "$INSTDIR\CAD MASTER.exe"',
               'SectionEnd',
               'Section "Uninstall"',
-              '  Delete "$DESKTOP\MOBILE CAD.lnk"',
-              '  RMDir /r "$SMPROGRAMS\MOBILE CAD"',
+              '  Delete "$DESKTOP\CAD MASTER.lnk"',
+              '  RMDir /r "$SMPROGRAMS\CAD MASTER"',
               '  RMDir /r "$INSTDIR"',
               'SectionEnd'
             )
@@ -322,19 +389,19 @@ jobs:
       - name: Upload Windows Portable Zip Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MOBILE_CAD-windows-x64
-          path: desktop/build/MOBILE_CAD-windows-x64.zip
+          name: CAD_MASTER-windows-x64
+          path: desktop/build/CAD_MASTER-windows-x64.zip
           if-no-files-found: error
 
       - name: Upload Windows EXE Installer Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MOBILE_CAD-windows-exe
-          path: desktop/build/MOBILE_CAD-Setup-1.0.0.exe
+          name: CAD_MASTER-windows-exe
+          path: desktop/build/CAD_MASTER-Setup-1.0.0.exe
           if-no-files-found: error
 
   publish-release:
-    name: Publish Synced APK & Windows EXE Release
+    name: Publish Synced APK, AAB & Windows EXE Release
     needs: [build-apk, build-windows-exe]
     runs-on: ubuntu-latest
     steps:
@@ -344,48 +411,53 @@ jobs:
       - name: Download APK Artifact
         uses: actions/download-artifact@v4
         with:
-          name: MOBILE_CAD-debug-apk
+          name: CAD_MASTER-debug-apk
+          path: release-assets
+
+      - name: Download AAB Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: CAD_MASTER-debug-aab
           path: release-assets
 
       - name: Download Windows Portable Zip Artifact
         uses: actions/download-artifact@v4
         with:
-          name: MOBILE_CAD-windows-x64
+          name: CAD_MASTER-windows-x64
           path: release-assets
 
       - name: Download Windows EXE Installer Artifact
         uses: actions/download-artifact@v4
         with:
-          name: MOBILE_CAD-windows-exe
+          name: CAD_MASTER-windows-exe
           path: release-assets
 
-      - name: Publish Combined GitHub Release (APK + Windows EXE)
+      - name: Publish Combined GitHub Release (APK + AAB + Windows EXE)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          test -s release-assets/MOBILE_CAD-debug.apk
-          test -s release-assets/MOBILE_CAD-Setup-1.0.0.exe
-          test -s release-assets/MOBILE_CAD-windows-x64.zip
-          APK_SHA=$(sha256sum release-assets/MOBILE_CAD-debug.apk | awk '{print $1}')
-          SETUP_SHA=$(sha256sum release-assets/MOBILE_CAD-Setup-1.0.0.exe | awk '{print $1}')
-          ZIP_SHA=$(sha256sum release-assets/MOBILE_CAD-windows-x64.zip | awk '{print $1}')
-          APK_SIZE=$(du -h release-assets/MOBILE_CAD-debug.apk | awk '{print $1}')
-          SETUP_SIZE=$(du -h release-assets/MOBILE_CAD-Setup-1.0.0.exe | awk '{print $1}')
-          ZIP_SIZE=$(du -h release-assets/MOBILE_CAD-windows-x64.zip | awk '{print $1}')
+          test -s release-assets/CAD_MASTER-debug.apk
+          test -s release-assets/CAD_MASTER-debug.aab
+          test -s release-assets/CAD_MASTER-Setup-1.0.0.exe
+          test -s release-assets/CAD_MASTER-windows-x64.zip
+          APK_SHA=$(sha256sum release-assets/CAD_MASTER-debug.apk | awk '{print $1}')
+          AAB_SHA=$(sha256sum release-assets/CAD_MASTER-debug.aab | awk '{print $1}')
+          SETUP_SHA=$(sha256sum release-assets/CAD_MASTER-Setup-1.0.0.exe | awk '{print $1}')
+          ZIP_SHA=$(sha256sum release-assets/CAD_MASTER-windows-x64.zip | awk '{print $1}')
+          APK_SIZE=$(du -h release-assets/CAD_MASTER-debug.apk | awk '{print $1}')
+          AAB_SIZE=$(du -h release-assets/CAD_MASTER-debug.aab | awk '{print $1}')
+          SETUP_SIZE=$(du -h release-assets/CAD_MASTER-Setup-1.0.0.exe | awk '{print $1}')
+          ZIP_SIZE=$(du -h release-assets/CAD_MASTER-windows-x64.zip | awk '{print $1}')
 
           printf '%s\n' \
-            "Synchronized build from commit \`${GITHUB_SHA}\` (\`${GITHUB_REF_NAME}\`)." \
+            "Synchronized CAD MASTER build from commit \`${GITHUB_SHA}\` (\`${GITHUB_REF_NAME}\`)." \
             "" \
-            "- **Android APK:** \`MOBILE_CAD-debug.apk\` (${APK_SIZE}) — SHA256: \`${APK_SHA}\`" \
-            "- **Windows 64-bit Installer (.exe):** \`MOBILE_CAD-Setup-1.0.0.exe\` (${SETUP_SIZE}) — SHA256: \`${SETUP_SHA}\`" \
-            "- **Windows 64-bit Portable Bundle (.zip):** \`MOBILE_CAD-windows-x64.zip\` (${ZIP_SIZE}, extract and run \`MOBILE CAD.exe\`) — SHA256: \`${ZIP_SHA}\`" \
+            "- **Android APK:** \`CAD_MASTER-debug.apk\` (${APK_SIZE}) — SHA256: \`${APK_SHA}\`" \
+            "- **Android App Bundle (.aab):** \`CAD_MASTER-debug.aab\` (${AAB_SIZE}) — SHA256: \`${AAB_SHA}\`" \
+            "- **Windows 64-bit Installer (.exe):** \`CAD_MASTER-Setup-1.0.0.exe\` (${SETUP_SIZE}) — SHA256: \`${SETUP_SHA}\`" \
+            "- **Windows 64-bit Portable Bundle (.zip):** \`CAD_MASTER-windows-x64.zip\` (${ZIP_SIZE}, extract and run \`CAD MASTER.exe\`) — SHA256: \`${ZIP_SHA}\`" \
             > release_notes.md
-
-          for TAG in latest-apk latest-windows; do
-            gh release delete "$TAG" --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
-            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}" 2>/dev/null || true
-          done
 
           if gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release delete latest --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
@@ -394,24 +466,26 @@ jobs:
           fi
 
           if ! gh release create latest \
-            release-assets/MOBILE_CAD-debug.apk \
-            release-assets/MOBILE_CAD-Setup-1.0.0.exe \
-            release-assets/MOBILE_CAD-windows-x64.zip \
+            release-assets/CAD_MASTER-debug.apk \
+            release-assets/CAD_MASTER-debug.aab \
+            release-assets/CAD_MASTER-Setup-1.0.0.exe \
+            release-assets/CAD_MASTER-windows-x64.zip \
             --repo "${GITHUB_REPOSITORY}" \
             --target "${GITHUB_SHA}" \
             --latest \
-            --title "MOBILE CAD Latest (APK + Windows EXE)" \
+            --title "CAD MASTER Latest (Android APK/AAB + Windows EXE)" \
             --notes-file release_notes.md; then
             sleep 4
             gh release upload latest \
-              release-assets/MOBILE_CAD-debug.apk \
-              release-assets/MOBILE_CAD-Setup-1.0.0.exe \
-              release-assets/MOBILE_CAD-windows-x64.zip \
+              release-assets/CAD_MASTER-debug.apk \
+              release-assets/CAD_MASTER-debug.aab \
+              release-assets/CAD_MASTER-Setup-1.0.0.exe \
+              release-assets/CAD_MASTER-windows-x64.zip \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber
             gh release edit latest \
               --repo "${GITHUB_REPOSITORY}" \
               --latest \
-              --title "MOBILE CAD Latest (APK + Windows EXE)" \
+              --title "CAD MASTER Latest (Android APK/AAB + Windows EXE)" \
               --notes-file release_notes.md
           fi

@@ -176,8 +176,85 @@ object SampleDrawings {
         )
     }
 
+    fun structuralSteelPortalFrame(): CadDocument {
+        val layers = listOf(
+            CadLayer("0", colorArgb = 0xFFFFFFFF.toInt(), aciColor = 7, lineWeightMm = 0.25f),
+            CadLayer("STEEL_MEMBERS", colorArgb = 0xFF00E5FF.toInt(), aciColor = 4, lineWeightMm = 0.40f),
+            CadLayer("CONCRETE_FOUNDATION", colorArgb = 0xFFB0BEC5.toInt(), aciColor = 9, lineWeightMm = 0.30f),
+            CadLayer("CENTERLINES", colorArgb = 0xFFFF5252.toInt(), aciColor = 1, lineType = CadLineType.CENTER, lineWeightMm = 0.15f),
+            CadLayer("DIMENSIONS", colorArgb = 0xFFFFB300.toInt(), aciColor = 40, lineWeightMm = 0.18f)
+        )
+        val concretePadLeft = listOf(Vec2(-18.0, -14.0), Vec2(18.0, -14.0), Vec2(18.0, 0.0), Vec2(-18.0, 0.0))
+        val concretePadRight = listOf(Vec2(142.0, -14.0), Vec2(178.0, -14.0), Vec2(178.0, 0.0), Vec2(142.0, 0.0))
+        val entities = listOf(
+            // Reinforced concrete footings + ANSI31/EARTH hatch
+            CadPolyline(layerName = "CONCRETE_FOUNDATION", points = concretePadLeft, isClosed = true),
+            CadHatch(layerName = "CONCRETE_FOUNDATION", boundary = concretePadLeft, patternName = "ANSI31", scale = 1.1, angleDeg = 45.0),
+            CadPolyline(layerName = "CONCRETE_FOUNDATION", points = concretePadRight, isClosed = true),
+            CadHatch(layerName = "CONCRETE_FOUNDATION", boundary = concretePadRight, patternName = "ANSI31", scale = 1.1, angleDeg = 45.0),
+            // Steel portal frame columns & pitched rafters represented with structural multilines
+            CadMultiline(layerName = "STEEL_MEMBERS", points = listOf(Vec2(0.0, 0.0), Vec2(0.0, 72.0), Vec2(80.0, 96.0), Vec2(160.0, 72.0), Vec2(160.0, 0.0)), width = 5.0),
+            // Ridge tie & eave beam
+            CadLine(layerName = "STEEL_MEMBERS", start = Vec2(2.5, 70.0), end = Vec2(157.5, 70.0)),
+            // Structural gridlines
+            CadLine(layerName = "CENTERLINES", start = Vec2(0.0, -24.0), end = Vec2(0.0, 108.0)),
+            CadLine(layerName = "CENTERLINES", start = Vec2(80.0, -12.0), end = Vec2(80.0, 108.0)),
+            CadLine(layerName = "CENTERLINES", start = Vec2(160.0, -24.0), end = Vec2(160.0, 108.0)),
+            // Annotations & Dimensions
+            CadText(layerName = "0", position = Vec2(46.0, 102.0), text = "PORTAL FRAME SECTION A-A\nIPE 360 STEEL RAFTER", height = 3.2, isMultiline = true),
+            CadDimension(layerName = "DIMENSIONS", dimType = DimensionType.LINEAR, p1 = Vec2(0.0, 0.0), p2 = Vec2(160.0, 0.0), dimLinePoint = Vec2(80.0, -26.0)),
+            CadDimension(layerName = "DIMENSIONS", dimType = DimensionType.ORDINATE, p1 = Vec2(80.0, 96.0), p2 = Vec2(80.0, 96.0), dimLinePoint = Vec2(80.0, 114.0))
+        )
+        return CadDocument(
+            name = "Structural_Portal_Frame",
+            projectGroup = "Civil & Structural",
+            units = CadUnits.CENTIMETERS,
+            layers = layers,
+            currentLayerName = "STEEL_MEMBERS",
+            entities = entities
+        )
+    }
+
+    fun railwayTrackTurnoutYard(): CadDocument {
+        val layers = listOf(
+            CadLayer("0", colorArgb = 0xFFFFFFFF.toInt(), aciColor = 7, lineWeightMm = 0.25f),
+            CadLayer("MAIN_TRACK", colorArgb = 0xFF00E676.toInt(), aciColor = 3, lineWeightMm = 0.35f),
+            CadLayer("TURNOUT_BRANCH", colorArgb = 0xFF00E5FF.toInt(), aciColor = 4, lineWeightMm = 0.30f),
+            CadLayer("SLEEPERS", colorArgb = 0xFFFFB300.toInt(), aciColor = 40, lineWeightMm = 0.18f),
+            CadLayer("CENTERLINES", colorArgb = 0xFFFF5252.toInt(), aciColor = 1, lineType = CadLineType.CENTER, lineWeightMm = 0.13f),
+            CadLayer("DIMENSIONS", colorArgb = 0xFF82B1FF.toInt(), aciColor = 5, lineWeightMm = 0.15f)
+        )
+        val entities = mutableListOf<CadEntity>(
+            // Double-rail standard gauge main track
+            CadMultiline(layerName = "MAIN_TRACK", points = listOf(Vec2(-20.0, 0.0), Vec2(200.0, 0.0)), width = 14.35),
+            // Siding turnout diverging branch
+            CadMultiline(layerName = "TURNOUT_BRANCH", points = listOf(Vec2(40.0, 0.0), Vec2(115.0, 32.0), Vec2(200.0, 32.0)), width = 14.35),
+            // Centerlines
+            CadLine(layerName = "CENTERLINES", start = Vec2(-25.0, 0.0), end = Vec2(205.0, 0.0)),
+            CadLine(layerName = "CENTERLINES", start = Vec2(40.0, 0.0), end = Vec2(115.0, 32.0)),
+            CadText(layerName = "0", position = Vec2(122.0, 46.0), text = "TURNOUT 1:9 GAUGE 1435mm", height = 3.5),
+            CadDimension(layerName = "DIMENSIONS", dimType = DimensionType.LINEAR, p1 = Vec2(0.0, -7.175), p2 = Vec2(0.0, 7.175), dimLinePoint = Vec2(-12.0, 0.0)),
+            CadDimension(layerName = "DIMENSIONS", dimType = DimensionType.ALIGNED, p1 = Vec2(40.0, 0.0), p2 = Vec2(115.0, 32.0), dimLinePoint = Vec2(72.0, 26.0))
+        )
+        // Cross sleepers along main line
+        for (i in 0..19) {
+            val x = -10.0 + i * 10.5
+            entities.add(CadLine(layerName = "SLEEPERS", start = Vec2(x, -11.5), end = Vec2(x, 11.5)))
+        }
+        return CadDocument(
+            name = "Railway_Turnout_1_9",
+            projectGroup = "Railway Engineering",
+            units = CadUnits.MILLIMETERS,
+            layers = layers,
+            currentLayerName = "MAIN_TRACK",
+            entities = entities
+        )
+    }
+
     fun allSampleTemplates(): List<CadDocument> = listOf(
         architecturalStudioFloorPlan(),
-        mechanicalGearBracket()
+        mechanicalGearBracket(),
+        structuralSteelPortalFrame(),
+        railwayTrackTurnoutYard()
     )
 }

@@ -23,15 +23,15 @@ class ExampleRobolectricTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun `app name matches MOBILE CAD`() {
+    fun `app name matches CAD MASTER`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals("MOBILE CAD", context.getString(R.string.app_name))
+        assertEquals("CAD MASTER", context.getString(R.string.app_name))
     }
 
     @Test
     fun `home screen renders and navigates to new drawing workspace`() {
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("MOBILE CAD").assertIsDisplayed()
+        composeRule.onNodeWithText("CAD MASTER").assertIsDisplayed()
         composeRule.onNodeWithTag("new_drawing_button").assertIsDisplayed().performClick()
         composeRule.waitUntil(timeoutMillis = 6000) {
             composeRule.onAllNodesWithTag("cad_drawing_canvas").fetchSemanticsNodes().isNotEmpty()

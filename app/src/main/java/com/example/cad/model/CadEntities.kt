@@ -219,7 +219,52 @@ sealed class CadEntity {
         val height: Double = 4.0,
         val rotationDeg: Double = 0.0,
         val textStyleName: String = "Standard",
-        val alignment: CadTextAlignment = CadTextAlignment.LEFT
+        val alignment: CadTextAlignment = CadTextAlignment.LEFT,
+        val isMultiline: Boolean = false
+    ) : CadEntity() {
+        override fun copyCommon(
+            id: String, layerName: String, colorArgb: Int?, lineType: CadLineType?,
+            lineWeightMm: Float?, transparency: Float, isSelected: Boolean
+        ) = copy(
+            id = id, layerName = layerName, colorArgb = colorArgb, lineType = lineType,
+            lineWeightMm = lineWeightMm, transparency = transparency, isSelected = isSelected
+        )
+    }
+
+    data class CadHatch(
+        override val id: String = newEntityId(),
+        override val layerName: String = "0",
+        override val colorArgb: Int? = null,
+        override val lineType: CadLineType? = null,
+        override val lineWeightMm: Float? = null,
+        override val transparency: Float = 0f,
+        override val isSelected: Boolean = false,
+        val boundary: List<Vec2>,
+        val patternName: String = "ANSI31",
+        val scale: Double = 1.0,
+        val angleDeg: Double = 45.0,
+        val solidFill: Boolean = false
+    ) : CadEntity() {
+        override fun copyCommon(
+            id: String, layerName: String, colorArgb: Int?, lineType: CadLineType?,
+            lineWeightMm: Float?, transparency: Float, isSelected: Boolean
+        ) = copy(
+            id = id, layerName = layerName, colorArgb = colorArgb, lineType = lineType,
+            lineWeightMm = lineWeightMm, transparency = transparency, isSelected = isSelected
+        )
+    }
+
+    data class CadMultiline(
+        override val id: String = newEntityId(),
+        override val layerName: String = "0",
+        override val colorArgb: Int? = null,
+        override val lineType: CadLineType? = null,
+        override val lineWeightMm: Float? = null,
+        override val transparency: Float = 0f,
+        override val isSelected: Boolean = false,
+        val points: List<Vec2>,
+        val width: Double = 10.0,
+        val isClosed: Boolean = false
     ) : CadEntity() {
         override fun copyCommon(
             id: String, layerName: String, colorArgb: Int?, lineType: CadLineType?,

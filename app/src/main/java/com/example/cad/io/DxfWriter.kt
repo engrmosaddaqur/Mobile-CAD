@@ -236,11 +236,11 @@ object DxfWriter {
                 pairStr(11, fmt(entity.direction.x)); pairStr(21, fmt(entity.direction.y)); pairStr(31, "0.0")
             }
             is CadText -> {
-                writeCommon("TEXT")
+                writeCommon(if (entity.isMultiline) "MTEXT" else "TEXT")
                 pairStr(7, entity.textStyleName)
                 pairStr(10, fmt(entity.position.x)); pairStr(20, fmt(entity.position.y)); pairStr(30, "0.0")
                 pairStr(40, fmt(entity.height))
-                pairStr(1, entity.text)
+                pairStr(1, entity.text.replace("\n", "\\P"))
                 pairStr(50, fmt(entity.rotationDeg))
                 val hJust = when (entity.alignment) {
                     CadTextAlignment.LEFT -> 0
@@ -248,6 +248,30 @@ object DxfWriter {
                     CadTextAlignment.RIGHT -> 2
                 }
                 if (hJust != 0) pairInt(72, hJust)
+            }
+            is CadHatch -> {
+                writeCommon("HATCH")
+                pairStr(2, entity.patternName)
+                pairInt(70, if (entity.solidFill) 1 else 0)
+                pairStr(41, fmt(entity.scale))
+                pairStr(52, fmt(entity.angleDeg))
+                pairInt(91, 1)
+                pairInt(93, entity.boundary.size)
+                for (pt in entity.boundary) {
+                    pairStr(10, fmt(pt.x))
+                    pairStr(20, fmt(pt.y))
+                }
+            }
+            is CadMultiline -> {
+                writeCommon("MLINE")
+                pairStr(40, fmt(entity.width))
+                pairInt(71, if (entity.isClosed) 3 else 1)
+                pairInt(72, entity.points.size)
+                for (pt in entity.points) {
+                    pairStr(11, fmt(pt.x))
+                    pairStr(21, fmt(pt.y))
+                    pairStr(31, "0.0")
+                }
             }
             is CadBlockReference -> {
                 writeCommon("INSERT")
@@ -263,6 +287,7 @@ object DxfWriter {
                     DimensionType.ANGULAR -> 2
                     DimensionType.DIAMETER -> 3
                     DimensionType.RADIUS -> 4
+                    DimensionType.ORDINATE -> 6
                     else -> 0
                 }
                 pairStr(10, fmt(entity.dimLinePoint.x)); pairStr(20, fmt(entity.dimLinePoint.y)); pairStr(30, "0.0")

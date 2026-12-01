@@ -215,7 +215,8 @@ object CadCanvasRenderer {
                     spatialIndex = idx,
                     screenExtentPx = maxDimPx,
                     suppressDashing = disableDashesForSpeed,
-                    ignoreSelectionHighlight = plotPreviewOnly
+                    ignoreSelectionHighlight = plotPreviewOnly,
+                    showLineweights = snapSettings.showLineweights
                 )
             }
 
@@ -238,10 +239,10 @@ object CadCanvasRenderer {
                     if (!expandedBounds.intersects(eb)) continue
                     rendered++
                     val maxDimPx = max(eb.width, eb.height) * viewport.zoom
-                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = maxDimPx, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly)
+                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = maxDimPx, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly, showLineweights = snapSettings.showLineweights)
                 } else {
                     rendered++
-                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = 500.0, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly)
+                    drawCadEntity(entity, doc, layer, viewport, bgTheme.isDarkCanvas, isPreview = false, spatialIndex = null, screenExtentPx = 500.0, suppressDashing = disableDashesForSpeed, ignoreSelectionHighlight = plotPreviewOnly, showLineweights = snapSettings.showLineweights)
                 }
             }
             lastRenderedVisibleCount = rendered
@@ -540,7 +541,8 @@ object CadCanvasRenderer {
         spatialIndex: CadSpatialIndex?,
         screenExtentPx: Double,
         suppressDashing: Boolean,
-        ignoreSelectionHighlight: Boolean = false
+        ignoreSelectionHighlight: Boolean = false,
+        showLineweights: Boolean = true
     ) {
         val selected = entity.isSelected && !ignoreSelectionHighlight
         val baseArgb = entity.colorArgb ?: layer?.colorArgb ?: 0xFFFFFFFF.toInt()
@@ -552,7 +554,11 @@ object CadCanvasRenderer {
         color = if (selected) Color(0xFF00E5FF) else if (alpha < 0.999f) color.copy(alpha = alpha) else color
 
         val lw = entity.lineWeightMm ?: layer?.lineWeightMm ?: 0.25f
-        val strokePx = max(1.6f, lw * 5.2f) + (if (selected) 1.6f else 0f)
+        val strokePx = if (showLineweights) {
+            max(1.6f, lw * 5.2f) + (if (selected) 1.6f else 0f)
+        } else {
+            1.6f + (if (selected) 1.6f else 0f)
+        }
         val lt = entity.lineType ?: layer?.lineType ?: CadLineType.CONTINUOUS
         val dashEffect = when {
             isPreview -> previewDashEffect
@@ -738,7 +744,11 @@ object CadCanvasRenderer {
                     canvas.nativeCanvas.save()
                     canvas.nativeCanvas.translate(sp.x, sp.y)
                     canvas.nativeCanvas.rotate(-entity.rotationDeg.toFloat())
-                    canvas.nativeCanvas.drawText(entity.text, 0f, 0f, nativeTextPaint)
+                    val textLines = if (entity.isMultiline || '\n' in entity.text) entity.text.split("\n") else listOf(entity.text)
+                    val lineAdvance = fontSizePx * 1.25f
+                    textLines.forEachIndexed { lineIdx, lineStr ->
+                        canvas.nativeCanvas.drawText(lineStr, 0f, lineIdx * lineAdvance, nativeTextPaint)
+                    }
                     canvas.nativeCanvas.restore()
 
                     nativeTextPaint.typeface = Typeface.MONOSPACE
@@ -747,13 +757,75 @@ object CadCanvasRenderer {
                     nativeTextPaint.textAlign = Paint.Align.LEFT
                 }
             }
+            is CadHatch -> if (entity.boundary.size >= 3) {
+                val pts = entity.boundary
+                scratchPath.reset()
+                scratchPath.moveTo(
+                    (halfW + (pts[0].x - cxW) * zoom).toFloat(),
+                    (halfH - (pts[0].y - cyW) * zoom).toFloat()
+                )
+                for (i in 1 until pts.size) {
+                    scratchPath.lineTo(
+                        (halfW + (pts[i].x - cxW) * zoom).toFloat(),
+                        (halfH - (pts[i].y - cyW) * zoom).toFloat()
+                    )
+                }
+                scratchPath.close()
+                if (entity.solidFill || entity.patternName.equals("SOLID", ignoreCase = true)) {
+                    drawPath(scratchPath, color.copy(alpha = if (selected) 0.42f else 0.28f))
+                } else {
+                    val hatchSegs = GeometryOperations.generateHatchLines(entity, maxLines = 180)
+                    val hatchColor = color.copy(alpha = if (selected) 0.9f else 0.72f)
+                    for ((hs, he) in hatchSegs) {
+                        val sx = (halfW + (hs.x - cxW) * zoom).toFloat()
+                        val sy = (halfH - (hs.y - cyW) * zoom).toFloat()
+                        val ex = (halfW + (he.x - cxW) * zoom).toFloat()
+                        val ey = (halfH - (he.y - cyW) * zoom).toFloat()
+                        drawLine(hatchColor, Offset(sx, sy), Offset(ex, ey), strokeWidth = max(1f, strokePx * 0.65f))
+                    }
+                }
+                drawPath(scratchPath, color, style = Stroke(width = max(1.2f, strokePx * 0.85f), pathEffect = dashEffect))
+            }
+            is CadMultiline -> if (entity.points.size >= 2) {
+                val (leftRail, rightRail) = GeometryOperations.multilineOffsetPolygons(entity)
+                for (rail in listOf(leftRail, rightRail)) {
+                    if (rail.size < 2) continue
+                    scratchPath.reset()
+                    scratchPath.moveTo(
+                        (halfW + (rail[0].x - cxW) * zoom).toFloat(),
+                        (halfH - (rail[0].y - cyW) * zoom).toFloat()
+                    )
+                    for (i in 1 until rail.size) {
+                        scratchPath.lineTo(
+                            (halfW + (rail[i].x - cxW) * zoom).toFloat(),
+                            (halfH - (rail[i].y - cyW) * zoom).toFloat()
+                        )
+                    }
+                    if (entity.isClosed) scratchPath.close()
+                    drawPath(scratchPath, color, style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dashEffect))
+                }
+                if (!entity.isClosed && leftRail.size >= 2 && rightRail.size >= 2) {
+                    drawLine(
+                        color,
+                        viewport.worldToScreen(leftRail.first()),
+                        viewport.worldToScreen(rightRail.first()),
+                        strokeWidth = strokePx
+                    )
+                    drawLine(
+                        color,
+                        viewport.worldToScreen(leftRail.last()),
+                        viewport.worldToScreen(rightRail.last()),
+                        strokeWidth = strokePx
+                    )
+                }
+            }
             is CadBlockReference -> {
                 val children = spatialIndex?.explodedBlockEntities(entity.id)
                     ?: doc.blocks[entity.blockName]?.let { GeometryEngine.explodeBlockReference(entity, it) }
                     ?: return
                 for (sub in children) {
                     val target = if (selected) sub.copyCommon(isSelected = true) else sub
-                    drawCadEntity(target, doc, layer, viewport, isDarkCanvas, isPreview, spatialIndex, screenExtentPx, suppressDashing, ignoreSelectionHighlight)
+                    drawCadEntity(target, doc, layer, viewport, isDarkCanvas, isPreview, spatialIndex, screenExtentPx, suppressDashing, ignoreSelectionHighlight, showLineweights)
                 }
             }
             is CadDimension -> {
@@ -844,6 +916,14 @@ object CadCanvasRenderer {
                 drawArrowhead(sp1, sDimPt, lineColor, style.arrowheadStyle, arrowPx)
                 val text = dim.textOverride ?: dim.leaderLabel.ifEmpty { "NOTE" }
                 drawCanvasLabelBadge(text, Offset(landing.x + 4f, landing.y - 4f), 0xBB131B26.toInt(), textArgb)
+            }
+            DimensionType.ORDINATE -> {
+                val dx = abs(dim.dimLinePoint.x - dim.p1.x)
+                val dy = abs(dim.dimLinePoint.y - dim.p1.y)
+                val elbow = if (dy >= dx) Offset(sp1.x, sDimPt.y) else Offset(sDimPt.x, sp1.y)
+                drawLine(lineColor, sp1, elbow, strokeWidth = strokePx)
+                drawLine(lineColor, elbow, sDimPt, strokeWidth = strokePx)
+                drawDimValueText(dim, doc, Offset(sDimPt.x + 8f, sDimPt.y - 8f), textArgb, viewport)
             }
         }
     }
@@ -1015,6 +1095,15 @@ object CadCanvasRenderer {
                 drawLine(c, Offset(center.x - s, center.y + s), Offset(center.x + s, center.y + s), strokeWidth = 2.2f)
                 drawLine(c, Offset(center.x - s, center.y - s), Offset(center.x + s, center.y + s), strokeWidth = 2.2f)
                 drawLine(c, Offset(center.x + s, center.y - s), Offset(center.x - s, center.y + s), strokeWidth = 2.2f)
+            }
+            OsnapType.NODE -> {
+                drawCircle(c, radius = s * 0.85f, center = center, style = stroke)
+                drawLine(c, Offset(center.x - s, center.y - s), Offset(center.x + s, center.y + s), strokeWidth = 2.2f)
+                drawLine(c, Offset(center.x - s, center.y + s), Offset(center.x + s, center.y - s), strokeWidth = 2.2f)
+            }
+            OsnapType.PARALLEL -> {
+                drawLine(c, Offset(center.x - s, center.y + s * 0.7f), Offset(center.x + s * 0.3f, center.y - s * 0.8f), strokeWidth = 2.5f)
+                drawLine(c, Offset(center.x - s * 0.2f, center.y + s * 0.8f), Offset(center.x + s, center.y - s * 0.7f), strokeWidth = 2.5f)
             }
         }
     }

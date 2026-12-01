@@ -103,7 +103,7 @@ object CadVectorExporter {
             }
             sb.append("0.85 w [] 0 d 20 20 ${f(pageW - 40)} ${f(pageH - 40)} re S\n")
             val safeTitle = sanitizePdfAscii(
-                "CAD MASTER | ${doc.name} | ${doc.activeLayout.name} | ${config.paperSize.shortName} ${config.orientation.label} | ${doc.units.shortLabel}"
+                "Mobile CAD | ${doc.name} | ${doc.activeLayout.name} | ${config.paperSize.shortName} ${config.orientation.label} | ${doc.units.shortLabel}"
             )
             sb.append("BT /F1 9.0 Tf 28 28 Td ($safeTitle) Tj ET\n")
         }
@@ -403,7 +403,7 @@ object CadVectorExporter {
             val m = min(width, height) * 0.02
             w.write("""  <g id="title_block">""" + "\n")
             w.write("""    <rect x="${fmt(m)}" y="${fmt(m)}" width="${fmt(width - m * 2)}" height="${fmt(height - m * 2)}" fill="none" stroke="$tbColor" stroke-width="${fmt(width * 0.002)}" />""" + "\n")
-            w.write("""    <text x="${fmt(m * 1.8)}" y="${fmt(height - m * 1.6)}" fill="$tbColor" font-family="monospace" font-size="${fmt(fontSz)}">${escapeXml("CAD MASTER | ${doc.name} | ${doc.units.shortLabel} | ${plotEntities.size} entities")}</text>""" + "\n")
+            w.write("""    <text x="${fmt(m * 1.8)}" y="${fmt(height - m * 1.6)}" fill="$tbColor" font-family="monospace" font-size="${fmt(fontSz)}">${escapeXml("Mobile CAD | ${doc.name} | ${doc.units.shortLabel} | ${plotEntities.size} entities")}</text>""" + "\n")
             w.write("  </g>\n")
         }
 

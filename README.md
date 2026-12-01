@@ -1,7 +1,7 @@
-# CAD MASTER
+# Mobile CAD
 **Tagline:** *Professional CAD Design & Drafting Software*
 
-CAD MASTER is a cross-platform 2D Computer-Aided Design application for **Android Smartphones**, **Android Tablets**, and **Windows Desktop (Windows 10/11 `.exe`)**, inspired by the classic AutoCAD 2007 workspace while supporting touch gestures, adaptive tablet rails, and hardware-accelerated rendering.
+Mobile CAD is a cross-platform 2D Computer-Aided Design application for **Android Smartphones**, **Android Tablets**, and **Windows Desktop (Windows 10/11 `.exe`)**, inspired by the classic AutoCAD 2007 workspace while supporting touch gestures, adaptive tablet rails, and hardware-accelerated rendering.
 
 ## Core Architecture
 1. **Shared CAD Core Engine (`com.example.cad.{model,geometry,engine,io}`)**
@@ -29,4 +29,4 @@ CAD MASTER is a cross-platform 2D Computer-Aided Design application for **Androi
 - **Run Android Unit Tests:** `gradle :app:testDebugUnitTest`
 - **Run Windows/JVM Desktop App:** `gradle :desktop:run`
 - **Run Desktop Unit Tests & Stage Dist:** `gradle :desktop:test :desktop:installDist`
-- **Automated CI/CD Releases:** `.github/workflows/build-and-release.yml` builds and publishes synchronized `CAD_MASTER-debug.apk`, `CAD_MASTER-debug.aab`, `CAD_MASTER-Setup-1.0.0.exe`, and `CAD_MASTER-windows-x64.zip` (`CAD MASTER.exe`) on every push.
+- **Automated CI/CD Releases:** `.github/workflows/build-and-release.yml` builds and publishes synchronized `Mobile_CAD-debug.apk`, `Mobile_CAD-debug.aab`, `Mobile_CAD-Setup-1.0.0.exe`, and `Mobile_CAD-windows-x64.zip` (`Mobile CAD.exe`) on every push.

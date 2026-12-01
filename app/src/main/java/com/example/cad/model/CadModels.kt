@@ -261,7 +261,7 @@ data class CadLayout(
     val viewportScale: Double = 1.0,
     val titleBlockTitle: String = "ENGINEERING DRAWING",
     val titleBlockDrawingNo: String = "CAD-001",
-    val titleBlockAuthor: String = "CAD MASTER"
+    val titleBlockAuthor: String = "Mobile CAD"
 )
 
 data class CadBlockDefinition(

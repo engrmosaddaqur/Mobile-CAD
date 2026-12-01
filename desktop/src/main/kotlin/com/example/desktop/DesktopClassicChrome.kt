@@ -148,7 +148,7 @@ object DesktopClassicChrome {
             addSeparator()
             add(item("Plot / Print Preview...   Ctrl+P") { actions.plotPreview() })
             addSeparator()
-            add(item("Exit CAD MASTER") { actions.exitApp() })
+            add(item("Exit Mobile CAD") { actions.exitApp() })
         })
 
         // 2. Edit
@@ -276,7 +276,7 @@ object DesktopClassicChrome {
         // 12. Help
         bar.add(menu("Help") {
             add(item("CAD Command Reference") { actions.showCommandHelp() })
-            add(item("About CAD MASTER") { actions.showAboutDialog() })
+            add(item("About Mobile CAD") { actions.showAboutDialog() })
         })
 
         return bar

@@ -1,7 +1,7 @@
 package com.example.cad.io
 
 enum class ExportFormat(val extension: String, val mimeType: String, val label: String) {
-    CADMASTER("cadmaster", "application/octet-stream", "CAD MASTER Native (.cadmaster)"),
+    CADMASTER("cadmaster", "application/octet-stream", "Mobile CAD Native (.cadmaster)"),
     PDF("pdf", "application/pdf", "Vector PDF"),
     SVG("svg", "image/svg+xml", "Vector SVG"),
     PNG("png", "image/png", "PNG Image"),
@@ -67,7 +67,7 @@ data class ExportConfig(
         if (orientation == ExportOrientation.LANDSCAPE) resolutionPreset.shortEdgePx else resolutionPreset.longEdgePx
 
     fun summaryDescription(): String = when (format) {
-        ExportFormat.CADMASTER -> "CAD MASTER Native Lossless Project (.cadmaster)"
+        ExportFormat.CADMASTER -> "Mobile CAD Native Lossless Project (.cadmaster)"
         ExportFormat.PDF -> "${paperSize.shortName} ${orientation.label} • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.SVG -> "Vector SVG • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.PNG, ExportFormat.JPG -> "${effectiveRasterWidthPx()}×${effectiveRasterHeightPx()} px • ${backgroundMode.label} • ${colorMode.label}"

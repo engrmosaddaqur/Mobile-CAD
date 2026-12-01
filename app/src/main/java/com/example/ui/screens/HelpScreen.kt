@@ -89,7 +89,7 @@ fun HelpScreen(onNavigateBack: () -> Unit) {
                 HelpCard(
                     title = "4. File Compatibility & Export",
                     body = """
-                        • .CADMASTER: Lossless native CAD MASTER archive preserving hatches, multilines, MText, blocks, layers, layouts, and dim styles.
+                        • .CADMASTER: Lossless native Mobile CAD archive preserving hatches, multilines, MText, blocks, layers, layouts, and dim styles.
                         • DXF (AC1024): Full read/write support preserving layers, ACI colors, line types, blocks, units, hatches, multilines, and dimensions.
                         • DWG: Inspects binary DWG version headers (AC1012–AC1032), opens DXF-wrapped DWGs directly, and exposes JNI bridge (`libredwg_jni`) for binary DWG SDKs.
                         • Export: Export vector PDF (with Paper Space title block), layered SVG, or high-resolution PNG / JPG.

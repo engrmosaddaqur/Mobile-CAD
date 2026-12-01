@@ -11,7 +11,7 @@ java {
 
 application {
     mainClass.set("com.example.desktop.MobileCadWindowsAppKt")
-    applicationName = "CAD MASTER"
+    applicationName = "Mobile CAD"
 }
 
 sourceSets {

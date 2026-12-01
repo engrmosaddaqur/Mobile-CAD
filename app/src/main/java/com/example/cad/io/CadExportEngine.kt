@@ -276,7 +276,7 @@ object CadExportEngine {
             textPaint.textSize = max(14f, boxH * 0.28f)
             canvas.drawText("${doc.name} | ${doc.activeLayout.name}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.54f, textPaint)
             textPaint.textSize = max(11f, boxH * 0.21f)
-            canvas.drawText("CAD MASTER | Units: ${doc.units.shortLabel} | Entities: ${plotEntities.size}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.20f, textPaint)
+            canvas.drawText("Mobile CAD | Units: ${doc.units.shortLabel} | Entities: ${plotEntities.size}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.20f, textPaint)
         }
     }
 

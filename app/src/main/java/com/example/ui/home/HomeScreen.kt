@@ -280,7 +280,7 @@ fun HomeScreen(
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    "CAD MASTER • .CADMASTER / DXF / DWG",
+                                    "Mobile CAD • .CADMASTER / DXF / DWG",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = CadCyan,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

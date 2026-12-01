@@ -1,4 +1,4 @@
-# CAD MASTER User Manual
+# Mobile CAD User Manual
 
 **Professional CAD Design & Drafting Software** — Android Phone, Android Tablet & Windows Desktop
 

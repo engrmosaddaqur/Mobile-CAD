@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">CAD MASTER</string>
+    <string name="app_name">Mobile CAD</string>
     <string name="tagline">Professional CAD Design &amp; Drafting Software</string>
     <string name="action_new_drawing">New Drawing</string>
     <string name="action_open_drawing">Open Drawing</string>
@@ -10,7 +10,7 @@
     <string name="recent_drawings">Recent Drawings</string>
     <string name="empty_recent_title">No Recent Drawings</string>
     <string name="empty_recent_subtitle">Create a new drawing, start from an engineering template, or open a .cadmaster / DXF / DWG file from your device.</string>
-    <string name="cd_app_logo">CAD MASTER logo</string>
+    <string name="cd_app_logo">Mobile CAD logo</string>
     <string name="cd_hero_blueprint">Engineering CAD blueprint preview</string>
     <string name="cd_back">Navigate back</string>
     <string name="cd_save">Save drawing</string>

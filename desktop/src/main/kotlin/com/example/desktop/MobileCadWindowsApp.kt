@@ -80,7 +80,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-class MobileCadFrame : JFrame("CAD MASTER — Professional 2D CAD") {
+class MobileCadFrame : JFrame("Mobile CAD — Professional 2D CAD") {
 
     private val desktopPrefs = Preferences.userNodeForPackage(MobileCadFrame::class.java)
     private var customization: WorkspaceCustomizationConfig =
@@ -109,7 +109,7 @@ class MobileCadFrame : JFrame("CAD MASTER — Professional 2D CAD") {
     private var dimToolbarCollapsed = false
     private var inspectorCollapsed = false
 
-    private val titleStripDocLabel = JLabel("CAD MASTER | ${doc.name}")
+    private val titleStripDocLabel = JLabel("Mobile CAD | ${doc.name}")
     private val titleStripMetaLabel = JLabel("")
     private val promptLabel = DesktopTheme.label("Ready — Select objects or pick a drawing tool", bold = true).apply {
         foreground = DesktopTheme.ACCENT_CYAN
@@ -295,8 +295,8 @@ class MobileCadFrame : JFrame("CAD MASTER — Professional 2D CAD") {
         override fun showAboutDialog() {
             JOptionPane.showMessageDialog(
                 this@MobileCadFrame,
-                "CAD MASTER Desktop\nProfessional Cross-Platform 2D CAD Software\nClassic Drafting Workspace • Native .cadmaster, DXF AC1024, PDF/SVG/PNG Export",
-                "About CAD MASTER",
+                "Mobile CAD Desktop\nProfessional Cross-Platform 2D CAD Software\nClassic Drafting Workspace • Native .cadmaster, DXF AC1024, PDF/SVG/PNG Export",
+                "About Mobile CAD",
                 JOptionPane.INFORMATION_MESSAGE
             )
         }
@@ -1483,8 +1483,8 @@ class MobileCadFrame : JFrame("CAD MASTER — Professional 2D CAD") {
 
     private fun refreshAllPanels() {
         val dirtyMark = if (doc.isDirty) "*" else ""
-        title = "CAD MASTER | ${doc.name}$dirtyMark"
-        titleStripDocLabel.text = "CAD MASTER | ${doc.name}$dirtyMark"
+        title = "Mobile CAD | ${doc.name}$dirtyMark"
+        titleStripDocLabel.text = "Mobile CAD | ${doc.name}$dirtyMark"
         titleStripMetaLabel.text = "Space: ${doc.activeLayout.name}  •  Layer: ${doc.currentLayerName}  •  Entities: ${doc.entities.size}"
 
         layerComboModel.removeAllElements()
@@ -1509,7 +1509,7 @@ class MobileCadFrame : JFrame("CAD MASTER — Professional 2D CAD") {
             "DRAW: L (Line), PL (Polyline), XL (XLine), RAY, ML (Multiline), C (Circle), A (Arc), EL (Ellipse), REC, POL, SPL, PO, H (Hatch), BO (Boundary), T (Text), MT (MText), B (Block), I (Insert)\n" +
                 "MODIFY: M, CO, RO, SC, MI, O, TR, EX, F, CHA, S (Stretch), BR (Break), J (Join), X (Explode), AR, AL (Align), LEN (Lengthen), E (Erase)\n" +
                 "DIM & TOOLS: DIM, DLI, DAL, DAN, DRA, DDI, DAR, DCO, DBA, DOR, LE, MLE, DST, LA, ST, UN, DS, CUI, ZE, ZP, PRE, FS",
-            "CAD MASTER Command Reference",
+            "Mobile CAD Command Reference",
             JOptionPane.INFORMATION_MESSAGE
         )
     }
@@ -1612,7 +1612,7 @@ class MobileCadFrame : JFrame("CAD MASTER — Professional 2D CAD") {
         } else {
             val fc = JFileChooser().apply {
                 selectedFile = savedFile ?: File("${doc.name}.cadmaster")
-                addChoosableFileFilter(FileNameExtensionFilter("CAD MASTER Project (*.cadmaster)", "cadmaster"))
+                addChoosableFileFilter(FileNameExtensionFilter("Mobile CAD Project (*.cadmaster)", "cadmaster"))
                 addChoosableFileFilter(FileNameExtensionFilter("AutoCAD DXF (*.dxf)", "dxf"))
                 fileFilter = choosableFileFilters.first()
             }

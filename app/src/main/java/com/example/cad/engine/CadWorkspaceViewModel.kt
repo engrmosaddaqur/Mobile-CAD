@@ -75,7 +75,7 @@ data class CadWorkspaceUiState(
     val measurement: MeasurementReadout? = null,
     val commandPrompt: String = "Ready — Select a tool or type a command (LINE, CIRCLE, MOVE...)",
     val commandHistory: List<CommandHistoryEntry> = listOf(
-        CommandHistoryEntry("CAD MASTER Engine v2.0 initialized. Native .cadmaster & DXF AC1024 engine ready.")
+        CommandHistoryEntry("Mobile CAD Engine v2.0 initialized. Native .cadmaster & DXF AC1024 engine ready.")
     ),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,

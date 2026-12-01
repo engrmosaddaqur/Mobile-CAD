@@ -809,7 +809,7 @@ object DesktopRenderer {
                 g2.font = Font(Font.MONOSPACED, Font.BOLD, 14)
                 g2.drawString("${doc.name} | ${doc.activeLayout.name}", widthPx - 346, heightPx - 54)
                 g2.font = Font(Font.MONOSPACED, Font.PLAIN, 12)
-                g2.drawString("CAD MASTER | ${doc.units.shortLabel} | ${plotEntities.size} entities", widthPx - 346, heightPx - 34)
+                g2.drawString("Mobile CAD | ${doc.units.shortLabel} | ${plotEntities.size} entities", widthPx - 346, heightPx - 34)
             }
         } finally {
             g2.dispose()

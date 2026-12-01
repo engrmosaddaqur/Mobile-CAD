@@ -273,7 +273,7 @@ object CadMasterCodec {
                             viewportScale = fields.getOrNull(8)?.toDoubleOrNull() ?: 1.0,
                             titleBlockTitle = fields.getOrNull(9)?.ifEmpty { "ENGINEERING DRAWING" } ?: "ENGINEERING DRAWING",
                             titleBlockDrawingNo = fields.getOrNull(10)?.ifEmpty { "CAD-001" } ?: "CAD-001",
-                            titleBlockAuthor = fields.getOrNull(11)?.ifEmpty { "CAD MASTER" } ?: "CAD MASTER"
+                            titleBlockAuthor = fields.getOrNull(11)?.ifEmpty { "Mobile CAD" } ?: "Mobile CAD"
                         )
                     )
                 }

@@ -1,5 +1,5 @@
 {
-  "name": "CAD MASTER",
+  "name": "Mobile CAD",
   "description": "Professional Cross-Platform 2D CAD Application — Classic CAD drafting, precision snapping, layers, dimensions, .cadmaster/.dxf/.dwg support, and PDF/SVG/PNG/JPG export.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

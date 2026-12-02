@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -60,5 +61,18 @@ class ExampleRobolectricTest {
             composeRule.onAllNodesWithTag("computer_mode_btn").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("computer_mode_btn").assertIsDisplayed()
+    }
+
+    @Test
+    fun `home screen creates new dwg drawing and displays DWG format badge in workspace`() {
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("new_dwg_button").assertIsDisplayed().performClick()
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodesWithTag("cad_drawing_canvas").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("DWG • 0 entities • Layer: 0").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cad_drawing_canvas").assertIsDisplayed()
+        composeRule.onNodeWithText("DWG • 0 entities • Layer: 0").assertIsDisplayed()
     }
 }

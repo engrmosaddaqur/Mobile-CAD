@@ -33,6 +33,7 @@ import com.example.cad.model.CadEntity.*
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLayout
 import com.example.cad.model.CadLineType
+import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
@@ -295,7 +296,7 @@ class MobileCadFrame : JFrame("Mobile CAD — Professional 2D CAD") {
         override fun showAboutDialog() {
             JOptionPane.showMessageDialog(
                 this@MobileCadFrame,
-                "Mobile CAD Desktop\nProfessional Cross-Platform 2D CAD Software\nClassic Drafting Workspace • Native .cadmaster, DXF AC1024, PDF/SVG/PNG Export",
+                "Mobile CAD Desktop\nProfessional Cross-Platform 2D CAD Software\nClassic Drafting Workspace • Binary DWG, Native .cadmaster, DXF AC1024, PDF/SVG/PNG Export",
                 "About Mobile CAD",
                 JOptionPane.INFORMATION_MESSAGE
             )
@@ -1577,17 +1578,26 @@ class MobileCadFrame : JFrame("Mobile CAD — Professional 2D CAD") {
 
     private fun openDrawingDialog() {
         val fc = JFileChooser().apply {
-            fileFilter = FileNameExtensionFilter("CAD Drawings (*.cadmaster, *.dxf, *.dwg)", "cadmaster", "dxf", "dwg")
+            fileFilter = FileNameExtensionFilter("CAD Drawings (*.dwg, *.dxf, *.cadmaster)", "dwg", "dxf", "cadmaster")
         }
         if (fc.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return
         val file = fc.selectedFile
         try {
+            val bytes = file.readBytes()
+            val hasDwgHeader = bytes.size >= 6 &&
+                bytes[0] == 'A'.code.toByte() &&
+                bytes[1] == 'C'.code.toByte() &&
+                bytes[2] == '1'.code.toByte() &&
+                bytes[3] == '0'.code.toByte()
+            val isCadMaster = file.extension.equals("cadmaster", true) || CadMasterCodec.isCadMasterPayload(bytes)
+            val isAsciiDxf = DwgEngine.isAsciiDxfPayload(bytes)
+
             val loaded: CadDocument = when {
-                file.extension.equals("cadmaster", true) -> {
-                    FileInputStream(file).use { input -> CadMasterCodec.read(input, file.nameWithoutExtension) }
+                isCadMaster -> {
+                    bytes.inputStream().use { input -> CadMasterCodec.read(input, file.nameWithoutExtension) }
                 }
-                file.extension.equals("dwg", true) -> {
-                    FileInputStream(file).use { input ->
+                (file.extension.equals("dwg", true) || hasDwgHeader) && !isAsciiDxf -> {
+                    bytes.inputStream().use { input ->
                         when (val res = DwgEngine.readDwg(input, file.nameWithoutExtension)) {
                             is DwgOperationResult.Success -> res.document
                             is DwgOperationResult.UnsupportedBinaryDwg -> {
@@ -1597,7 +1607,12 @@ class MobileCadFrame : JFrame("Mobile CAD — Professional 2D CAD") {
                         }
                     }
                 }
-                else -> FileInputStream(file).use { input -> DxfParser.parse(input, file.nameWithoutExtension) }
+                else -> {
+                    bytes.inputStream().use { input -> DxfParser.parse(input, file.nameWithoutExtension) }
+                        .let { parsed ->
+                            if (file.extension.equals("dwg", true)) parsed.copy(sourceFormat = CadSourceFormat.DWG) else parsed
+                        }
+                }
             }
             savedFile = file
             loadDocument(loaded)
@@ -1607,29 +1622,62 @@ class MobileCadFrame : JFrame("Mobile CAD — Professional 2D CAD") {
     }
 
     private fun saveDrawingDialog(saveAs: Boolean) {
-        val target = if (!saveAs && savedFile != null && (savedFile!!.extension.equals("cadmaster", true) || savedFile!!.extension.equals("dxf", true))) {
+        val target = if (!saveAs && savedFile != null && (
+                savedFile!!.extension.equals("cadmaster", true) ||
+                    savedFile!!.extension.equals("dxf", true) ||
+                    savedFile!!.extension.equals("dwg", true)
+                )
+        ) {
             savedFile!!
         } else {
+            val defaultExt = when (doc.sourceFormat) {
+                CadSourceFormat.DWG -> "dwg"
+                CadSourceFormat.DXF -> "dxf"
+                else -> "cadmaster"
+            }
             val fc = JFileChooser().apply {
-                selectedFile = savedFile ?: File("${doc.name}.cadmaster")
-                addChoosableFileFilter(FileNameExtensionFilter("Mobile CAD Project (*.cadmaster)", "cadmaster"))
-                addChoosableFileFilter(FileNameExtensionFilter("AutoCAD DXF (*.dxf)", "dxf"))
-                fileFilter = choosableFileFilters.first()
+                selectedFile = savedFile ?: File("${doc.name}.$defaultExt")
+                val dwgFilter = FileNameExtensionFilter("AutoCAD Binary DWG (*.dwg)", "dwg")
+                val mcadFilter = FileNameExtensionFilter("Mobile CAD Project (*.cadmaster)", "cadmaster")
+                val dxfFilter = FileNameExtensionFilter("AutoCAD DXF (*.dxf)", "dxf")
+                addChoosableFileFilter(dwgFilter)
+                addChoosableFileFilter(mcadFilter)
+                addChoosableFileFilter(dxfFilter)
+                fileFilter = when (doc.sourceFormat) {
+                    CadSourceFormat.DWG -> dwgFilter
+                    CadSourceFormat.DXF -> dxfFilter
+                    else -> mcadFilter
+                }
             }
             if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return
             var f = fc.selectedFile
-            val wantsDxf = fc.fileFilter?.description?.contains("DXF", ignoreCase = true) == true
-            if (!f.name.endsWith(".cadmaster", true) && !f.name.endsWith(".dxf", true)) {
-                f = File(f.parentFile, if (wantsDxf) "${f.name}.dxf" else "${f.name}.cadmaster")
+            val desc = fc.fileFilter?.description.orEmpty()
+            val wantsDwg = desc.contains("DWG", ignoreCase = true)
+            val wantsDxf = desc.contains("DXF", ignoreCase = true)
+            if (!f.name.endsWith(".cadmaster", true) && !f.name.endsWith(".dxf", true) && !f.name.endsWith(".dwg", true)) {
+                val chosenExt = when {
+                    wantsDwg -> "dwg"
+                    wantsDxf -> "dxf"
+                    else -> defaultExt
+                }
+                f = File(f.parentFile, "${f.name}.$chosenExt")
             }
             f
         }
         FileOutputStream(target).use { out ->
-            if (target.extension.equals("cadmaster", true)) CadMasterCodec.write(doc, out)
-            else DxfWriter.write(doc, out)
+            when {
+                target.extension.equals("dwg", true) -> DwgEngine.writeDwg(doc, out)
+                target.extension.equals("cadmaster", true) -> CadMasterCodec.write(doc, out)
+                else -> DxfWriter.write(doc, out)
+            }
         }
         savedFile = target
-        doc = doc.copy(isDirty = false)
+        val savedFormat = when (target.extension.lowercase()) {
+            "dwg" -> CadSourceFormat.DWG
+            "dxf" -> CadSourceFormat.DXF
+            else -> CadSourceFormat.CADMASTER
+        }
+        doc = doc.copy(sourceFormat = savedFormat, isDirty = false)
         refreshAllPanels()
         promptLabel.text = "Saved ${target.name}"
         appendCommandLog("Saved ${target.absolutePath}")

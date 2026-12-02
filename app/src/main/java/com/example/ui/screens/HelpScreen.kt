@@ -91,8 +91,8 @@ fun HelpScreen(onNavigateBack: () -> Unit) {
                     body = """
                         • .CADMASTER: Lossless native Mobile CAD archive preserving hatches, multilines, MText, blocks, layers, layouts, and dim styles.
                         • DXF (AC1024): Full read/write support preserving layers, ACI colors, line types, blocks, units, hatches, multilines, and dimensions.
-                        • DWG: Inspects binary DWG version headers (AC1012–AC1032), opens DXF-wrapped DWGs directly, and exposes JNI bridge (`libredwg_jni`) for binary DWG SDKs.
-                        • Export: Export vector PDF (with Paper Space title block), layered SVG, or high-resolution PNG / JPG.
+                        • DWG: Built-in binary R13–R2025 reader (AC1012–AC1018, AC1024–AC1032), R2000 binary DWG writer for creating/saving/exporting .dwg files, plus DXF-wrapped DWG support and optional native LibreDWG JNI bridge.
+                        • Export: Export vector PDF (with Paper Space title block), layered SVG, CAD DWG / DXF, or high-resolution PNG / JPG.
                     """.trimIndent()
                 )
             }

@@ -72,8 +72,24 @@ object DwgEngine {
     }
 
     fun isAsciiDxfPayload(bytes: ByteArray): Boolean {
-        val sample = bytes.copyOfRange(0, minOf(bytes.size, 256)).decodeToString()
-        return sample.contains("SECTION") && (sample.contains("HEADER") || sample.contains("ENTITIES") || sample.contains("0\n") || sample.contains("0\r\n"))
+        if (bytes.isEmpty()) return false
+        val start = if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) 3 else 0
+        val sample = bytes.copyOfRange(start, minOf(bytes.size, start + 4096))
+            .decodeToString()
+            .uppercase()
+        val hasSection = sample.contains("SECTION")
+        val hasMarker = sample.contains("HEADER") ||
+            sample.contains("CLASSES") ||
+            sample.contains("TABLES") ||
+            sample.contains("BLOCKS") ||
+            sample.contains("ENTITIES") ||
+            sample.contains("0\n") ||
+            sample.contains("0\r\n")
+        return hasSection && hasMarker
     }
 
     fun readDwg(
@@ -118,16 +134,18 @@ object DwgEngine {
         outputStream: OutputStream,
         bridge: DwgSdkBridge = DefaultDwgSdkBridge
     ): Boolean {
-        val dxfOut = ByteArrayOutputStream()
-        DxfWriter.write(doc, dxfOut)
-        val dxfBytes = dxfOut.toByteArray()
-
         if (bridge.isNativeLibraryLoaded()) {
+            val dxfOut = ByteArrayOutputStream()
+            DxfWriter.write(doc, dxfOut)
+            val dxfBytes = dxfOut.toByteArray()
             val dwgBytes = bridge.convertDxfToDwg(dxfBytes, "AC1024")
             outputStream.write(dwgBytes)
             outputStream.flush()
             return true
         }
-        return false
+        val dwgBytes = DwgBinaryEncoder.encode(doc)
+        outputStream.write(dwgBytes)
+        outputStream.flush()
+        return true
     }
 }

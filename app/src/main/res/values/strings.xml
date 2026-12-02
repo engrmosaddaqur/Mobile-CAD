@@ -2,6 +2,7 @@
     <string name="app_name">Mobile CAD</string>
     <string name="tagline">Professional CAD Design &amp; Drafting Software</string>
     <string name="action_new_drawing">New Drawing</string>
+    <string name="action_new_dwg">New DWG</string>
     <string name="action_open_drawing">Open Drawing</string>
     <string name="action_browse_files">Browse Files</string>
     <string name="action_new_project">Create New Project</string>

@@ -6,6 +6,7 @@ import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLineType
+import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.DimensionType
 import com.example.cad.model.Vec2
@@ -15,11 +16,17 @@ import kotlin.math.sin
 
 object SampleDrawings {
 
-    fun blankDrawing(name: String, projectGroup: String = "Default Project", units: CadUnits = CadUnits.MILLIMETERS): CadDocument {
+    fun blankDrawing(
+        name: String,
+        projectGroup: String = "Default Project",
+        units: CadUnits = CadUnits.MILLIMETERS,
+        sourceFormat: CadSourceFormat = CadSourceFormat.DXF
+    ): CadDocument {
         return CadDocument(
             name = name,
             projectGroup = projectGroup,
-            units = units
+            units = units,
+            sourceFormat = sourceFormat
         )
     }
 

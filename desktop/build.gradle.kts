@@ -27,6 +27,7 @@ sourceSets {
                 "com/example/cad/io/DxfParser.kt",
                 "com/example/cad/io/DxfWriter.kt",
                 "com/example/cad/io/DwgBinaryDecoder.kt",
+                "com/example/cad/io/DwgBinaryEncoder.kt",
                 "com/example/cad/io/DwgEngine.kt",
                 "com/example/cad/io/CadExportConfig.kt",
                 "com/example/cad/io/CadVectorExporter.kt",

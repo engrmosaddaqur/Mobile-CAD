@@ -7,7 +7,7 @@ enum class ExportFormat(val extension: String, val mimeType: String, val label: 
     PNG("png", "image/png", "PNG Image"),
     JPG("jpg", "image/jpeg", "JPG Image"),
     DXF("dxf", "application/dxf", "AutoCAD DXF (AC1024)"),
-    DWG("dwg", "application/acad", "DWG (Requires Native Writer)")
+    DWG("dwg", "application/acad", "AutoCAD DWG (AC1015)")
 }
 
 enum class ExportPaperSize(val label: String, val shortName: String, val landscapeWidthPt: Double, val landscapeHeightPt: Double) {
@@ -72,6 +72,6 @@ data class ExportConfig(
         ExportFormat.SVG -> "Vector SVG • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.PNG, ExportFormat.JPG -> "${effectiveRasterWidthPx()}×${effectiveRasterHeightPx()} px • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.DXF -> "AutoCAD ASCII DXF (AC1024) • All layers & blocks"
-        ExportFormat.DWG -> "DWG Export (Requires linked LibreDWG / ODA SDK)"
+        ExportFormat.DWG -> "AutoCAD Binary DWG (R2000 AC1015) • Layers & geometry"
     }
 }

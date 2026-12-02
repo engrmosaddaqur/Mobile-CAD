@@ -288,4 +288,33 @@ class DesktopEngineTest {
         val dimIcon = DesktopToolbarIcons.dimensionToolIcon(com.example.cad.model.DimensionType.ORDINATE, 20)
         assertEquals(20, dimIcon.iconWidth)
     }
+
+    @Test
+    fun `desktop exports dwg binary and creates blank dwg drawings that re-open cleanly`() {
+        val blankDwg = SampleDrawings.blankDrawing("NewFloorPlan", sourceFormat = com.example.cad.model.CadSourceFormat.DWG)
+        assertEquals(com.example.cad.model.CadSourceFormat.DWG, blankDwg.sourceFormat)
+        val populated = blankDwg.copy(
+            layers = blankDwg.layers + CadLayer("WALLS", colorArgb = 0xFFFF0000.toInt()),
+            entities = listOf(
+                com.example.cad.model.CadEntity.CadLine(layerName = "WALLS", start = Vec2(0.0, 0.0), end = Vec2(250.0, 0.0)),
+                com.example.cad.model.CadEntity.CadCircle(layerName = "0", center = Vec2(125.0, 50.0), radius = 25.0),
+                CadText(layerName = "0", position = Vec2(10.0, 20.0), text = "HALLWAY", height = 6.0)
+            )
+        )
+        val tmpDwg = File.createTempFile("mcad_desktop_", ".dwg")
+        try {
+            DesktopRenderer.exportDocument(populated, tmpDwg, ExportConfig(format = ExportFormat.DWG))
+            assertTrue(tmpDwg.length() > 64L)
+            val reopened = tmpDwg.inputStream().use {
+                com.example.cad.io.DwgEngine.readDwg(it, "NewFloorPlan")
+            }
+            assertTrue("Expected Success opening exported DWG, got $reopened", reopened is com.example.cad.io.DwgOperationResult.Success)
+            val loaded = (reopened as com.example.cad.io.DwgOperationResult.Success).document
+            assertEquals(com.example.cad.model.CadSourceFormat.DWG, loaded.sourceFormat)
+            assertTrue(loaded.layers.any { it.name == "WALLS" })
+            assertEquals(3, loaded.entities.size)
+        } finally {
+            tmpDwg.delete()
+        }
+    }
 }

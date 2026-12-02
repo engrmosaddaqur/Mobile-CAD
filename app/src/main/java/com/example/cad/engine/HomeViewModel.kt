@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cad.io.SampleDrawings
+import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadUnits
 import com.example.data.CadDatabase
 import com.example.data.CadFileRepository
@@ -63,6 +64,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         name: String,
         projectGroup: String,
         units: CadUnits,
+        sourceFormat: CadSourceFormat = CadSourceFormat.DWG,
         onCreated: (String) -> Unit
     ) {
         viewModelScope.launch {
@@ -71,7 +73,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val doc = SampleDrawings.blankDrawing(
                     name = name.trim().ifEmpty { "Drawing_${System.currentTimeMillis() % 1000}" },
                     projectGroup = projectGroup.trim().ifEmpty { "Default Project" },
-                    units = units
+                    units = units,
+                    sourceFormat = sourceFormat
                 )
                 val saved = fileRepo.saveDrawingInternal(doc, clearRecovery = true)
                 onCreated(saved.id)

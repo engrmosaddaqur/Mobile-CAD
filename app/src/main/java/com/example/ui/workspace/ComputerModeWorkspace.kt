@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -1145,12 +1146,13 @@ private fun ClassicMenuDropdown(
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         when (menuTitle) {
             "File" -> {
+                DropdownMenuItem(text = { Text("New Blank DWG Drawing") }, leadingIcon = { Icon(Icons.Default.Add, null, tint = CadCyan) }, onClick = { onDismiss(); viewModel.createNewDrawingInWorkspace(com.example.cad.model.CadSourceFormat.DWG) })
                 DropdownMenuItem(text = { Text("Save Drawing") }, leadingIcon = { Icon(Icons.Default.Save, null) }, onClick = { onDismiss(); viewModel.saveDrawing() })
                 DropdownMenuItem(text = { Text("Save As...") }, leadingIcon = { Icon(Icons.Default.SaveAs, null) }, onClick = { onDismiss(); onOpenSaveAs() })
                 DropdownMenuItem(text = { Text("Rename Drawing...") }, onClick = { onDismiss(); onOpenRename() })
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text("Import (.cadmaster / DXF / DWG)...") }, leadingIcon = { Icon(Icons.Default.UploadFile, null) }, onClick = { onDismiss(); onOpenImport() })
-                DropdownMenuItem(text = { Text("Export (PDF / SVG / PNG / DXF)...") }, leadingIcon = { Icon(Icons.Default.FileDownload, null) }, onClick = { onDismiss(); onOpenExport() })
+                DropdownMenuItem(text = { Text("Export (PDF / SVG / PNG / DXF / DWG / CADMASTER)...") }, leadingIcon = { Icon(Icons.Default.FileDownload, null) }, onClick = { onDismiss(); onOpenExport() })
                 DropdownMenuItem(text = { Text("Plot / Print Preview") }, leadingIcon = { Icon(Icons.Default.Print, null) }, onClick = { onDismiss(); viewModel.setPlotPreview(true) })
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text("Design Properties...") }, leadingIcon = { Icon(Icons.Default.Info, null) }, onClick = { onDismiss(); onOpenDesignProperties() })

@@ -745,7 +745,9 @@ object DesktopRenderer {
         when (config.format) {
             ExportFormat.CADMASTER -> outFile.outputStream().use { com.example.cad.io.CadMasterCodec.write(doc, it) }
             ExportFormat.DXF -> outFile.outputStream().use { DxfWriter.write(doc, it) }
-            ExportFormat.DWG -> error("Binary DWG writing requires native LibreDWG / ODA SDK. Use CADMASTER, DXF, PDF, SVG, or PNG.")
+            ExportFormat.DWG -> outFile.outputStream().use {
+                check(com.example.cad.io.DwgEngine.writeDwg(doc, it)) { "Failed to encode binary DWG." }
+            }
             ExportFormat.PDF -> outFile.outputStream().use { CadVectorExporter.exportToPdf(doc, it, config) }
             ExportFormat.SVG -> outFile.outputStream().use { CadVectorExporter.exportToSvg(doc, it, config) }
             ExportFormat.PNG -> exportPng(doc, outFile, config)

@@ -68,6 +68,7 @@ import com.example.cad.model.AciColors
 import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadGridStyle
+import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadTextAlignment
 import com.example.cad.model.CadTextFont
 import com.example.cad.model.CadTextStyle
@@ -1106,7 +1107,7 @@ fun ExportConfigDialog(
                             text = when (config.format) {
                                 ExportFormat.CADMASTER -> "Exports lossless native .cadmaster archive preserving all hatches, multilines, MText, blocks, layers, layouts, and styles."
                                 ExportFormat.DXF -> "Exports complete AC1024 ASCII DXF with all layers, blocks, text styles, dimension styles, and units."
-                                else -> "Requires native LibreDWG / ODA SDK linked in jniLibs for binary DWG writing."
+                                else -> "Exports AutoCAD Binary DWG (R2000 AC1015) with layers, entities, and cross-platform DWG compatibility."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1176,23 +1177,41 @@ fun ExportFormatDialog(
 @Composable
 fun SaveAsDialog(
     currentName: String,
-    onConfirm: (String) -> Unit,
+    currentFormat: CadSourceFormat = CadSourceFormat.DWG,
+    onConfirm: (String, CadSourceFormat) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf("${currentName}_v2") }
+    var format by remember {
+        mutableStateOf(
+            if (currentFormat == CadSourceFormat.MCAD) CadSourceFormat.CADMASTER else currentFormat
+        )
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Save Drawing As") },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("New Drawing Name") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("New Drawing Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Drawing Format", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(CadSourceFormat.DWG, CadSourceFormat.DXF, CadSourceFormat.CADMASTER).forEach { fmt ->
+                        FilterChip(
+                            selected = format == fmt,
+                            onClick = { format = fmt },
+                            label = { Text(".${fmt.extension.uppercase()}") }
+                        )
+                    }
+                }
+            }
         },
-        confirmButton = { Button(onClick = { onConfirm(name) }) { Text("Save Copy") } },
+        confirmButton = { Button(onClick = { onConfirm(name, format) }) { Text("Save Copy") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

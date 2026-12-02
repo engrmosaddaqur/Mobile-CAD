@@ -1081,5 +1081,272 @@ class CadEngineTest {
         }
         return out
     }
+
+    @Test
+    fun `dwg engine writes binary R2000 dwg and reads back layers and entities losslessly`() {
+        val doc = CadDocument(
+            name = "FullDwgRoundTrip",
+            layers = listOf(
+                CadLayer("0", colorArgb = 0xFFFFFFFF.toInt()),
+                CadLayer("WALLS", colorArgb = 0xFFFF0000.toInt(), isOn = true, isLocked = true),
+                CadLayer("HIDDEN_NOTES", colorArgb = 0xFF00FF00.toInt(), isOn = false)
+            ),
+            entities = listOf(
+                CadLine(layerName = "WALLS", colorArgb = 0xFFFF0000.toInt(), start = Vec2(0.0, 0.0), end = Vec2(120.0, 45.0)),
+                CadCircle(layerName = "0", center = Vec2(60.0, 22.5), radius = 18.0),
+                CadArc(layerName = "WALLS", center = Vec2(0.0, 0.0), radius = 30.0, startAngleDeg = 15.0, endAngleDeg = 105.0),
+                CadPolyline(layerName = "0", points = listOf(Vec2(10.0, 10.0), Vec2(30.0, 10.0), Vec2(30.0, 30.0)), isClosed = true),
+                CadPoint(layerName = "0", position = Vec2(5.0, 5.0)),
+                CadRay(layerName = "0", origin = Vec2(0.0, 0.0), direction = Vec2(1.0, 1.0)),
+                CadXLine(layerName = "0", origin = Vec2(10.0, 0.0), direction = Vec2(0.0, 1.0)),
+                CadEllipse(layerName = "0", center = Vec2(80.0, 80.0), majorAxisEndOffset = Vec2(20.0, 0.0), minorToMajorRatio = 0.5),
+                CadSpline(layerName = "0", controlPoints = listOf(Vec2(0.0, 0.0), Vec2(25.0, 50.0), Vec2(50.0, 0.0))),
+                CadText(layerName = "WALLS", position = Vec2(15.0, 60.0), text = "ROOM 101", height = 5.0, rotationDeg = 15.0),
+                CadDimension(
+                    layerName = "0",
+                    dimType = DimensionType.LINEAR,
+                    p1 = Vec2(0.0, 0.0),
+                    p2 = Vec2(120.0, 0.0),
+                    dimLinePoint = Vec2(60.0, -10.0),
+                    textOverride = "120.0"
+                ),
+                CadHatch(layerName = "0", boundary = listOf(Vec2(0.0, 0.0), Vec2(10.0, 0.0), Vec2(10.0, 10.0), Vec2(0.0, 10.0))),
+                CadMultiline(layerName = "0", points = listOf(Vec2(0.0, 100.0), Vec2(50.0, 100.0)), width = 6.0)
+            )
+        )
+
+        val out = ByteArrayOutputStream()
+        val ok = DwgEngine.writeDwg(doc, out)
+        assertTrue(ok)
+        val dwgBytes = out.toByteArray()
+        assertEquals("AC1015", dwgBytes.copyOfRange(0, 6).decodeToString())
+
+        val decodedRes = DwgEngine.readDwg(ByteArrayInputStream(dwgBytes), "FullDwgRoundTrip")
+        assertTrue("Expected Success opening written DWG but got $decodedRes", decodedRes is DwgOperationResult.Success)
+        val loaded = (decodedRes as DwgOperationResult.Success).document
+        assertEquals(CadSourceFormat.DWG, loaded.sourceFormat)
+
+        val walls = loaded.layers.firstOrNull { it.name == "WALLS" }
+        assertNotNull(walls)
+        assertTrue(walls!!.isLocked)
+        val hidden = loaded.layers.firstOrNull { it.name == "HIDDEN_NOTES" }
+        assertNotNull(hidden)
+        assertFalse(hidden!!.isOn)
+
+        val line = loaded.entities.filterIsInstance<CadLine>().firstOrNull()
+        assertNotNull(line)
+        assertEquals("WALLS", line!!.layerName)
+        assertEquals(120.0, line.end.x, 1e-4)
+
+        assertTrue(loaded.entities.any { it is CadCircle && kotlin.math.abs(it.radius - 18.0) < 1e-4 })
+        assertTrue(loaded.entities.any { it is CadArc && kotlin.math.abs(it.endAngleDeg - 105.0) < 1e-2 })
+        assertTrue(loaded.entities.any { it is CadPoint && kotlin.math.abs(it.position.x - 5.0) < 1e-4 })
+        assertTrue(loaded.entities.any { it is CadRay })
+        assertTrue(loaded.entities.any { it is CadXLine })
+        assertTrue(loaded.entities.any { it is CadEllipse && kotlin.math.abs(it.minorToMajorRatio - 0.5) < 1e-4 })
+        assertTrue(loaded.entities.any { it is CadSpline && it.controlPoints.size == 3 })
+        assertTrue(loaded.entities.any { it is CadText && it.text == "ROOM 101" })
+        assertTrue(loaded.entities.any { it is CadDimension && kotlin.math.abs(it.p2.x - 120.0) < 1e-2 && it.textOverride == "120.0" })
+        // LWPolyline + closed hatch boundary + 2 multiline offset edges
+        assertTrue(loaded.entities.filterIsInstance<CadPolyline>().size >= 2)
+    }
+
+    @Test
+    fun `dwg binary decoder handles real ODS R2010 AC1024 0x54 header lz77 tailLit and utf8 bom dxf dwg`() {
+        // 1. Verify R2004/R2010 LZ77 decompressor preserves hadLiteralRun = true after tailLit > 0
+        val comp = ByteArrayOutputStream()
+        comp.write(byteArrayOf(0x03, 'K'.code.toByte(), '1'.code.toByte(), '2'.code.toByte(), '3'.code.toByte(), '4'.code.toByte(), '5'.code.toByte())) // 6 bytes (idx 0..5)
+        // Repeat '5' 14*146 = 2044 times using 0xF0, 0x00 (matchLen=14, matchOff=1, tailLit=0) -> dIdx = 2050
+        repeat(146) {
+            comp.write(0xF0)
+            comp.write(0x00)
+        }
+        // Match with tailLit = 1 -> writes 5 '5's + 'P', leaving hadLiteralRun = true -> dIdx = 2056
+        comp.write(byteArrayOf(0x61, 0x00, 'P'.code.toByte()))
+        // Opcode 0x02 (< 0x10), b0=0x01 -> matchOff = ((1 shl 2) or 0) + 0x801 = 2053 -> dIdx(2056) - 2053 = idx 3 ('3','4','5'), tailLit=2 ('Z','W')
+        comp.write(byteArrayOf(0x02, 0x01, 'Z'.code.toByte(), 'W'.code.toByte()))
+        comp.write(byteArrayOf(0x11, 0x00, 0x00))
+        val compBytes = comp.toByteArray()
+        val expectedSize = 6 + 2044 + 6 + 5
+        val unpacked = DwgBinaryDecoder.decompressR2004(compBytes, 0, compBytes.size, expectedSize)
+        assertEquals(expectedSize, unpacked.size)
+        assertEquals('K', unpacked[0].toInt().toChar())
+        assertEquals('P', unpacked[6 + 2044 + 5].toInt().toChar())
+        assertEquals('3', unpacked[6 + 2044 + 6].toInt().toChar())
+        assertEquals('Z', unpacked[expectedSize - 2].toInt().toChar())
+        assertEquals('W', unpacked[expectedSize - 1].toInt().toChar())
+
+        // 2. Real ODS AC1024 container with (0x54, 0x5C) header + 0x4163043B compSize at +8 + R2010 object framing
+        val dwg2010 = buildSyntheticR2010OdsDwgBytes()
+        val r2010Res = DwgEngine.readDwg(ByteArrayInputStream(dwg2010), "Plan2010")
+        assertTrue("Expected R2010 Success but got $r2010Res", r2010Res is DwgOperationResult.Success)
+        val doc2010 = (r2010Res as DwgOperationResult.Success).document
+        assertEquals(CadSourceFormat.DWG, doc2010.sourceFormat)
+        val line2010 = doc2010.entities.filterIsInstance<CadLine>().firstOrNull()
+        assertNotNull(line2010)
+        assertEquals(0xFF00AAFF.toInt(), line2010!!.colorArgb)
+        assertEquals(12.0, line2010.start.x, 1e-4)
+        assertEquals(88.0, line2010.end.x, 1e-4)
+
+        // 3. UTF-8 BOM + whitespace DXF saved with .dwg extension opens directly
+        val dxfAsDwg = "\uFEFF  \r\n999\r\nDXF-in-DWG\r\n0\r\nSECTION\r\n2\r\nENTITIES\r\n0\r\nLINE\r\n8\r\n0\r\n10\r\n0\r\n20\r\n0\r\n11\r\n50\r\n21\r\n50\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n"
+        val bomRes = DwgEngine.readDwg(ByteArrayInputStream(dxfAsDwg.toByteArray()), "WrappedDxf")
+        assertTrue(bomRes is DwgOperationResult.Success)
+        assertEquals(CadSourceFormat.DWG, (bomRes as DwgOperationResult.Success).document.sourceFormat)
+        assertEquals(1, bomRes.document.entities.size)
+
+        // 4. Valid empty DWG with >20 object table records (layers/dictionaries) & 0 entities opens cleanly with warning
+        val emptyBuf = ByteArray(1024)
+        "AC1015".toByteArray().copyInto(emptyBuf, 0)
+        val manyHandles = (1L..25L).map { h -> h to 0x100L } // offset points to dummy frame with size 0 -> skipped cleanly
+        val hs = encodeHandlesSection(manyHandles)
+        hs.copyInto(emptyBuf, 0x200)
+        val ebb = ByteBuffer.wrap(emptyBuf).order(ByteOrder.LITTLE_ENDIAN)
+        ebb.putInt(0x15, 1)
+        emptyBuf[0x19] = 2
+        ebb.putInt(0x1A, 0x200)
+        ebb.putInt(0x1E, hs.size)
+        val emptyRes = DwgEngine.readDwg(ByteArrayInputStream(emptyBuf), "EmptyTemplate")
+        assertTrue("Expected empty DWG to open as Success with warning, got $emptyRes", emptyRes is DwgOperationResult.Success)
+        assertTrue((emptyRes as DwgOperationResult.Success).document.importWarnings.isNotEmpty())
+    }
+
+    private fun buildSyntheticR2010OdsDwgBytes(): ByteArray {
+        val dataWriter = DwgTestBitWriter()
+        dataWriter.writeBB(0); dataWriter.writeRawByte(19) // BOT = LINE (19)
+        // Common entity data (R2010: no handle in data stream)
+        dataWriter.writeBS(0) // eedSize
+        dataWriter.writeBit(0) // graphicPresent
+        dataWriter.writeBB(2) // entMode = model space
+        dataWriter.writeBL(0) // numReactors
+        dataWriter.writeBit(1) // xdicMissing
+        dataWriter.writeBit(1) // nolinks
+        // CMC R2004+ TrueColor 0xC200AAFF
+        dataWriter.writeBS(0)
+        dataWriter.writeBL(0xC200AAFF.toInt())
+        dataWriter.writeRawByte(0)
+        dataWriter.writeBD(1.0) // ltypeScale
+        dataWriter.writeBB(0) // ltypeFlags
+        dataWriter.writeBB(0) // plotFlags
+        dataWriter.writeBB(0) // materialFlags
+        dataWriter.writeRawByte(0) // shadowFlags
+        dataWriter.writeBit(0); dataWriter.writeBit(0); dataWriter.writeBit(0) // visual styles
+        dataWriter.writeBS(0) // invisibility
+        dataWriter.writeRawByte(0) // lineweight
+        // LINE coords
+        dataWriter.writeBit(1) // zIsZero = 1
+        dataWriter.writeRawDoubleLE(12.0)
+        dataWriter.writeBB(3); dataWriter.writeRawDoubleLE(88.0)
+        dataWriter.writeRawDoubleLE(5.0)
+        dataWriter.writeBB(3); dataWriter.writeRawDoubleLE(25.0)
+        dataWriter.writeBit(0) // R2010 String stream terminator bit = 0
+
+        val handleWriter = DwgTestBitWriter()
+        handleWriter.writeHandle(0, 0L)
+        val handleBits = handleWriter.totalBitsWritten
+        val umcBits = 8L
+        val prePadBits = umcBits + dataWriter.totalBitsWritten + handleBits
+        val padBits = ((8L - (prePadBits % 8L)) % 8L).toInt()
+
+        // Build into single writer so bit offsets are exact
+        val rawBody = ByteArrayOutputStream().let {
+            val w = DwgTestBitWriter()
+            w.writeRawByte(handleBits.toInt())
+            w.writeBB(0); w.writeRawByte(19)
+            w.writeBS(0); w.writeBit(0); w.writeBB(2); w.writeBL(0); w.writeBit(1); w.writeBit(1)
+            w.writeBS(0); w.writeBL(0xC200AAFF.toInt()); w.writeRawByte(0)
+            w.writeBD(1.0); w.writeBB(0); w.writeBB(0)
+            w.writeBB(0); w.writeRawByte(0); w.writeBit(0); w.writeBit(0); w.writeBit(0)
+            w.writeBS(0); w.writeRawByte(0)
+            w.writeBit(1); w.writeRawDoubleLE(12.0); w.writeBB(3); w.writeRawDoubleLE(88.0)
+            w.writeRawDoubleLE(5.0); w.writeBB(3); w.writeRawDoubleLE(25.0)
+            w.writeBit(0)
+            repeat(padBits) { w.writeBit(0) }
+            w.writeHandle(0, 0L)
+            w.toByteArray()
+        }
+        val frame = DwgTestBitWriter()
+        frame.writeMS(rawBody.size)
+        val objStream = frame.toByteArray() + rawBody
+
+        val handlesSection = encodeHandlesSection(listOf(2L to 0L))
+
+        val p1Off = 0x100
+        val p1Size = 32 + handlesSection.size
+        val p2Off = p1Off + p1Size
+        val p2Size = 32 + objStream.size
+        val secMapOff = p2Off + p2Size
+
+        val secMapBody = ByteBuffer.allocate(20 + 2 * (96 + 16)).order(ByteOrder.LITTLE_ENDIAN)
+        secMapBody.putInt(0, 2)
+        var pos = 20
+        secMapBody.putLong(pos, handlesSection.size.toLong())
+        secMapBody.putInt(pos + 8, 1)
+        secMapBody.putInt(pos + 12, 0x7400)
+        secMapBody.putInt(pos + 20, 1)
+        "AcDb:Handles".toByteArray().copyInto(secMapBody.array(), pos + 32)
+        pos += 96
+        secMapBody.putInt(pos, 1); secMapBody.putInt(pos + 4, handlesSection.size); secMapBody.putLong(pos + 8, 0L)
+        pos += 16
+        secMapBody.putLong(pos, objStream.size.toLong())
+        secMapBody.putInt(pos + 8, 1)
+        secMapBody.putInt(pos + 12, 0x7400)
+        secMapBody.putInt(pos + 20, 1)
+        "AcDb:AcDbObjects".toByteArray().copyInto(secMapBody.array(), pos + 32)
+        pos += 96
+        secMapBody.putInt(pos, 2); secMapBody.putInt(pos + 4, objStream.size); secMapBody.putLong(pos + 8, 0L)
+
+        val secMapRaw = secMapBody.array()
+        val secMapPageSize = 20 + secMapRaw.size
+        val pageMapOff = secMapOff + secMapPageSize
+        val pageMapRaw = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(1); putInt(p1Size)
+            putInt(2); putInt(p2Size)
+            putInt(3); putInt(secMapPageSize)
+        }.array()
+        val pageMapPageSize = 20 + pageMapRaw.size
+
+        val out = ByteArray(pageMapOff + pageMapPageSize + 64)
+        "AC1024".toByteArray().copyInto(out, 0)
+
+        fun writeOdsDataPage(fileOff: Int, payload: ByteArray) {
+            val mask = 0x4164536b xor fileOff
+            val hdr = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+            hdr.putInt(0, 0x4163043B)
+            hdr.putInt(8, payload.size) // ODS spec stores compSize at +8!
+            for (k in 0 until 8) {
+                hdr.putInt(k * 4, hdr.getInt(k * 4) xor mask)
+            }
+            hdr.array().copyInto(out, fileOff)
+            payload.copyInto(out, fileOff + 32)
+        }
+        writeOdsDataPage(p1Off, handlesSection)
+        writeOdsDataPage(p2Off, objStream)
+
+        fun writeSysPage(fileOff: Int, tag: Int, payload: ByteArray) {
+            val bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+            bb.putInt(fileOff, tag)
+            bb.putInt(fileOff + 4, payload.size)
+            bb.putInt(fileOff + 8, payload.size)
+            bb.putInt(fileOff + 12, 1)
+            payload.copyInto(out, fileOff + 20)
+        }
+        writeSysPage(secMapOff, 0x4163003B, secMapRaw)
+        writeSysPage(pageMapOff, 0x41630E3B, pageMapRaw)
+
+        // Real ODS 0x54 / 0x5C header offsets!
+        val plainHdr = ByteArray(0x6C)
+        "AcFssFcAJMB".toByteArray().copyInto(plainHdr, 0)
+        ByteBuffer.wrap(plainHdr).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putLong(0x54, (pageMapOff - 0x100).toLong())
+            putInt(0x5C, 3)
+        }
+        var seed = 1
+        for (i in plainHdr.indices) {
+            seed = seed * 0x343fd + 0x269ec3
+            out[0x80 + i] = (plainHdr[i].toInt() xor (seed ushr 16)).toByte()
+        }
+        return out
+    }
 }
 

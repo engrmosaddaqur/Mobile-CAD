@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadUnits
 import com.example.data.RecentDrawingEntity
 import com.example.ui.theme.CadAmber
@@ -86,6 +89,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     recentDrawings: List<RecentDrawingEntity>,
@@ -96,8 +100,9 @@ fun HomeScreen(
     computerModeEnabled: Boolean = false,
     onToggleComputerMode: (Boolean) -> Unit = {},
     onNewDrawing: () -> Unit,
+    onNewDwgDrawing: () -> Unit = onNewDrawing,
     onOpenDrawingPicker: () -> Unit,
-    onCreateProject: (name: String, projectGroup: String, units: CadUnits) -> Unit,
+    onCreateProject: (name: String, projectGroup: String, units: CadUnits, format: CadSourceFormat) -> Unit,
     onOpenRecent: (id: String, recoverAutosave: Boolean) -> Unit,
     onDiscardRecovery: (id: String) -> Unit,
     onRenameDrawing: (id: String, newName: String) -> Unit,
@@ -324,7 +329,10 @@ fun HomeScreen(
                                 color = Color.White
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Button(
                                 onClick = onNewDrawing,
                                 colors = ButtonDefaults.buttonColors(containerColor = CadCyan, contentColor = Color(0xFF002025)),
@@ -333,6 +341,15 @@ fun HomeScreen(
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(R.string.action_new_drawing))
+                            }
+                            OutlinedButton(
+                                onClick = onNewDwgDrawing,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CadCyan),
+                                modifier = Modifier.testTag("new_dwg_button")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_new_dwg))
                             }
                             OutlinedButton(
                                 onClick = onOpenDrawingPicker,
@@ -367,7 +384,7 @@ fun HomeScreen(
                         HomeActionTile(
                             icon = Icons.Default.CreateNewFolder,
                             title = stringResource(R.string.action_new_project),
-                            subtitle = "Units & folder setup",
+                            subtitle = "DWG / DXF, units & folder",
                             accent = CadAmber,
                             testTag = "new_project_button",
                             modifier = Modifier.weight(1f),
@@ -527,9 +544,9 @@ fun HomeScreen(
         CreateProjectDialog(
             defaultUnits = defaultUnits,
             onDismiss = { showCreateProjectDialog = false },
-            onCreate = { name, group, units ->
+            onCreate = { name, group, units, format ->
                 showCreateProjectDialog = false
-                onCreateProject(name, group, units)
+                onCreateProject(name, group, units, format)
             }
         )
     }
@@ -759,11 +776,12 @@ private fun RecentDrawingCard(
 private fun CreateProjectDialog(
     defaultUnits: CadUnits,
     onDismiss: () -> Unit,
-    onCreate: (String, String, CadUnits) -> Unit
+    onCreate: (String, String, CadUnits, CadSourceFormat) -> Unit
 ) {
     var name by remember { mutableStateOf("Project_Plan_01") }
     var group by remember { mutableStateOf("Engineering Projects") }
     var units by remember { mutableStateOf(defaultUnits) }
+    var format by remember { mutableStateOf(CadSourceFormat.DWG) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -784,6 +802,17 @@ private fun CreateProjectDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text("Drawing Format", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(CadSourceFormat.DWG, CadSourceFormat.DXF, CadSourceFormat.CADMASTER).forEach { fmt ->
+                        FilterChip(
+                            selected = format == fmt,
+                            onClick = { format = fmt },
+                            label = { Text(".${fmt.extension.uppercase()}") },
+                            modifier = Modifier.testTag("create_format_${fmt.extension}")
+                        )
+                    }
+                }
                 Text("Drawing Units", style = MaterialTheme.typography.labelLarge)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(CadUnits.entries) { u ->
@@ -798,7 +827,7 @@ private fun CreateProjectDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(name, group, units) },
+                onClick = { onCreate(name, group, units, format) },
                 modifier = Modifier.testTag("confirm_create_project_btn")
             ) { Text("Create & Open") }
         },

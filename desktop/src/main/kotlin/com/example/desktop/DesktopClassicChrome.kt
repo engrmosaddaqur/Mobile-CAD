@@ -5,6 +5,7 @@ import com.example.cad.engine.DrawTool
 import com.example.cad.engine.ModifyTool
 import com.example.cad.io.SampleDrawings
 import com.example.cad.model.CadDocument
+import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.DimensionType
 import com.example.cad.model.WorkspaceCustomizationConfig
@@ -134,17 +135,18 @@ object DesktopClassicChrome {
 
         // 1. File
         bar.add(menu("File") {
-            add(item("New Blank Drawing") { actions.loadSample(SampleDrawings.blankDrawing("Drawing1")) })
+            add(item("New Blank DWG Drawing") { actions.loadSample(SampleDrawings.blankDrawing("Drawing1", sourceFormat = CadSourceFormat.DWG)) })
+            add(item("New Blank DXF Drawing") { actions.loadSample(SampleDrawings.blankDrawing("Drawing1", sourceFormat = CadSourceFormat.DXF)) })
             add(JMenu("New from Sample Template").apply {
                 SampleDrawings.allSampleTemplates().forEach { tpl ->
                     add(item("${tpl.name} (${tpl.projectGroup})") { actions.loadSample(tpl) })
                 }
             })
             addSeparator()
-            add(item("Open (.cadmaster / .dxf / .dwg)...   Ctrl+O") { actions.openDrawing() })
+            add(item("Open (.cadmaster / .dwg / .dxf)...   Ctrl+O") { actions.openDrawing() })
             add(item("Save...   Ctrl+S") { actions.saveDrawing(false) })
-            add(item("Save As (.cadmaster / .dxf)...") { actions.saveDrawing(true) })
-            add(item("Export (PDF / SVG / PNG / JPG / DXF / CADMASTER)...") { actions.exportWithSettings() })
+            add(item("Save As (.dwg / .cadmaster / .dxf)...") { actions.saveDrawing(true) })
+            add(item("Export (PDF / SVG / PNG / JPG / DWG / DXF / CADMASTER)...") { actions.exportWithSettings() })
             addSeparator()
             add(item("Plot / Print Preview...   Ctrl+P") { actions.plotPreview() })
             addSeparator()
@@ -325,11 +327,11 @@ object DesktopClassicChrome {
             addActionListener { onClick() }
         }
 
-        add(iconBtn("NEW", "New Drawing") { actions.loadSample(SampleDrawings.blankDrawing("Drawing1")) })
-        add(iconBtn("OPEN", "Open (.cadmaster / .dxf / .dwg) [Ctrl+O]") { actions.openDrawing() })
+        add(iconBtn("NEW", "New Blank DWG Drawing") { actions.loadSample(SampleDrawings.blankDrawing("Drawing1", sourceFormat = CadSourceFormat.DWG)) })
+        add(iconBtn("OPEN", "Open (.cadmaster / .dwg / .dxf) [Ctrl+O]") { actions.openDrawing() })
         add(iconBtn("SAVE", "Save Drawing [Ctrl+S]") { actions.saveDrawing(false) })
-        add(iconBtn("SAVEAS", "Save As...") { actions.saveDrawing(true) })
-        add(iconBtn("EXPORT", "Export (PDF / SVG / PNG / DXF / CADMASTER)") { actions.exportWithSettings() })
+        add(iconBtn("SAVEAS", "Save As (.dwg / .cadmaster / .dxf)...") { actions.saveDrawing(true) })
+        add(iconBtn("EXPORT", "Export (PDF / SVG / PNG / DXF / DWG / CADMASTER)") { actions.exportWithSettings() })
         add(iconBtn("PRINT", "Plot / Print Preview [Ctrl+P]") { actions.plotPreview() })
         addSeparator()
         add(iconBtn("CUT", "Cut [Ctrl+X]") { actions.cutSelection() })

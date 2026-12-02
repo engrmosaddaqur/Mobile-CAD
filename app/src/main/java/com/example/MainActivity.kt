@@ -22,6 +22,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.cad.engine.CadWorkspaceViewModel
 import com.example.cad.engine.HomeViewModel
+import com.example.cad.model.CadSourceFormat
 import com.example.data.UserPreferencesRepository
 import com.example.ui.home.HomeScreen
 import com.example.ui.screens.HelpScreen
@@ -85,7 +86,18 @@ class MainActivity : ComponentActivity() {
                                 homeViewModel.createNewDrawing(
                                     name = "Drawing_${System.currentTimeMillis() % 10000}",
                                     projectGroup = "Default Project",
-                                    units = prefs.defaultUnits
+                                    units = prefs.defaultUnits,
+                                    sourceFormat = CadSourceFormat.DWG
+                                ) { id ->
+                                    navController.navigate("workspace/$id?recover=false")
+                                }
+                            },
+                            onNewDwgDrawing = {
+                                homeViewModel.createNewDrawing(
+                                    name = "DWG_Drawing_${System.currentTimeMillis() % 10000}",
+                                    projectGroup = "Default Project",
+                                    units = prefs.defaultUnits,
+                                    sourceFormat = CadSourceFormat.DWG
                                 ) { id ->
                                     navController.navigate("workspace/$id?recover=false")
                                 }
@@ -93,8 +105,8 @@ class MainActivity : ComponentActivity() {
                             onOpenDrawingPicker = {
                                 openFileLauncher.launch(arrayOf("*/*"))
                             },
-                            onCreateProject = { name, group, units ->
-                                homeViewModel.createNewDrawing(name, group, units) { id ->
+                            onCreateProject = { name, group, units, format ->
+                                homeViewModel.createNewDrawing(name, group, units, format) { id ->
                                     navController.navigate("workspace/$id?recover=false")
                                 }
                             },

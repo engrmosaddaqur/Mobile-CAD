@@ -1501,7 +1501,7 @@ object DesktopDialogs {
         gc.gridy = 6; gc.gridx = 0; gc.gridwidth = 2; body.add(plotOnlyChk, gc)
         gc.gridy = 7; body.add(titleBlockChk, gc)
         gc.gridy = 8; body.add(gridChk, gc)
-        gc.gridy = 9; body.add(DesktopTheme.label("Tip: Select CADMASTER (.cadmaster) for 100% lossless round-trip archive.", muted = true), gc)
+        gc.gridy = 9; body.add(DesktopTheme.label("Tip: Use DWG (.dwg) for AutoCAD exchange or CADMASTER (.cadmaster) for 100% lossless round-trip archive.", muted = true), gc)
 
         val footer = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 8)).apply {
             DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)

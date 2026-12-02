@@ -315,223 +315,342 @@ fun CadWorkspaceScreen(
                 )
             } else {
             if (!state.isFullScreen) {
-            // 1. TOP BAR: Back | Drawing Name | Save | Undo | Redo | PC Mode | Fullscreen | More Options
+            // 1. TOP BAR: Responsive header (single row >= 430dp, compact 2-row on narrow phones so title/format never clips)
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier.testTag("workspace_back_btn")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { showRenameDialog = true }
-                            .padding(horizontal = 6.dp)
-                    ) {
-                        Text(
-                            text = state.document.name + if (state.document.isDirty) " *" else "",
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${state.document.sourceFormat.label} • ${state.document.entities.size} entities • Layer: ${state.document.currentLayerName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { viewModel.saveDrawing() },
-                        modifier = Modifier.testTag("workspace_save_btn")
-                    ) {
-                        Icon(
-                            Icons.Default.Save,
-                            contentDescription = stringResource(R.string.cd_save),
-                            tint = if (state.document.isDirty) CadAmber else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.undo() },
-                        enabled = state.canUndo,
-                        modifier = Modifier.testTag("workspace_undo_btn")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Undo,
-                            contentDescription = state.undoDescription?.let { "Undo $it" }
-                                ?: stringResource(R.string.cd_undo)
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.redo() },
-                        enabled = state.canRedo,
-                        modifier = Modifier.testTag("workspace_redo_btn")
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Redo,
-                            contentDescription = state.redoDescription?.let { "Redo $it" }
-                                ?: stringResource(R.string.cd_redo)
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.setComputerMode(true) },
-                        modifier = Modifier.testTag("computer_mode_btn")
-                    ) {
-                        Icon(
-                            Icons.Default.DesktopWindows,
-                            contentDescription = "Computer Mode (PC View)",
-                            tint = CadCyan
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.toggleFullScreen() },
-                        modifier = Modifier.testTag("fullscreen_preview_btn")
-                    ) {
-                        Icon(
-                            Icons.Default.Fullscreen,
-                            contentDescription = "Full-Screen Canvas"
-                        )
-                    }
-                    Box {
-                        IconButton(
-                            onClick = { showMoreMenu = true },
-                            modifier = Modifier.testTag("workspace_more_btn")
-                        ) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_more_options))
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val isWideHeader = maxWidth >= 430.dp
+                    val moreMenuAnchor: @Composable () -> Unit = {
+                        Box {
+                            IconButton(
+                                onClick = { showMoreMenu = true },
+                                modifier = Modifier.testTag("workspace_more_btn")
+                            ) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_more_options))
+                            }
+                            DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Computer Mode (AutoCAD Classic View)") },
+                                    leadingIcon = { Icon(Icons.Default.DesktopWindows, null, tint = CadCyan) },
+                                    onClick = { showMoreMenu = false; viewModel.setComputerMode(true) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Plot / Print Preview (Full Screen)") },
+                                    leadingIcon = { Icon(Icons.Default.Print, null) },
+                                    onClick = { showMoreMenu = false; viewModel.setPlotPreview(true) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Full-Screen Canvas (Clean Screen)") },
+                                    leadingIcon = { Icon(Icons.Default.Fullscreen, null) },
+                                    onClick = { showMoreMenu = false; viewModel.setFullScreen(true) }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("New DWG Drawing") },
+                                    leadingIcon = { Icon(Icons.Default.Add, null, tint = CadCyan) },
+                                    onClick = { showMoreMenu = false; viewModel.createNewDrawingInWorkspace(com.example.cad.model.CadSourceFormat.DWG) },
+                                    modifier = Modifier.testTag("workspace_new_dwg_item")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Save As...") },
+                                    leadingIcon = { Icon(Icons.Default.SaveAs, null) },
+                                    onClick = { showMoreMenu = false; showSaveAsDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import .cadmaster / DXF / DWG...") },
+                                    leadingIcon = { Icon(Icons.Default.UploadFile, null) },
+                                    onClick = { showMoreMenu = false; importLauncher.launch(arrayOf("*/*")) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export (.cadmaster / DWG / DXF / PDF / SVG / PNG / JPG)...") },
+                                    leadingIcon = { Icon(Icons.Default.FileDownload, null) },
+                                    onClick = { showMoreMenu = false; showExportDialog = true }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Cut Selection") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCut, null) },
+                                    enabled = state.selectedEntities.isNotEmpty(),
+                                    onClick = { showMoreMenu = false; viewModel.cutSelection() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Copy Selection") },
+                                    leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                    enabled = state.selectedEntities.isNotEmpty(),
+                                    onClick = { showMoreMenu = false; viewModel.copySelection() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Paste (${state.clipboardEntities.size})") },
+                                    leadingIcon = { Icon(Icons.Default.ContentPaste, null) },
+                                    enabled = state.clipboardEntities.isNotEmpty(),
+                                    onClick = { showMoreMenu = false; viewModel.pasteSelection() }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Layer Properties Manager...") },
+                                    leadingIcon = { Icon(Icons.Default.Layers, null) },
+                                    onClick = { showMoreMenu = false; showFullLayerManager = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Blocks Manager (BLOCK / INSERT)...") },
+                                    leadingIcon = { Icon(Icons.Default.Widgets, null) },
+                                    onClick = { showMoreMenu = false; showBlockManagerDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Design Properties (Title Block)...") },
+                                    leadingIcon = { Icon(Icons.Default.Info, null) },
+                                    onClick = { showMoreMenu = false; showDesignPropertiesDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Drawing Explorer (${state.document.entities.size})...") },
+                                    leadingIcon = { Icon(Icons.Default.Search, null) },
+                                    onClick = { showMoreMenu = false; showDrawingExplorerDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Drafting Settings (OSNAP / Grid)...") },
+                                    leadingIcon = { Icon(Icons.Default.Settings, null) },
+                                    onClick = { showMoreMenu = false; showDraftingSettingsDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Text Styles (STYLE)...") },
+                                    leadingIcon = { Icon(Icons.Default.TextFields, null) },
+                                    onClick = { showMoreMenu = false; showTextStyleDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Dimension Style (DIMSTYLE)...") },
+                                    leadingIcon = { Icon(Icons.Default.Straighten, null) },
+                                    onClick = { showMoreMenu = false; showDimSettingsDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Drawing Units (${state.document.units.shortLabel})...") },
+                                    leadingIcon = { Icon(Icons.Default.Tune, null) },
+                                    onClick = { showMoreMenu = false; showUnitsDialog = true }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Select All") },
+                                    leadingIcon = { Icon(Icons.Default.SelectAll, null) },
+                                    onClick = { showMoreMenu = false; viewModel.selectAll() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Deselect All") },
+                                    leadingIcon = { Icon(Icons.Default.Close, null) },
+                                    onClick = { showMoreMenu = false; viewModel.deselectAll() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Undo / Redo History (${state.undoCount} / ${state.redoCount})...") },
+                                    leadingIcon = { Icon(Icons.Default.History, null) },
+                                    onClick = { showMoreMenu = false; showHistoryDialog = true }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text(if (classicTabletMode) "Tablet Classic Rails: ON" else "Tablet Classic Rails: OFF") },
+                                    leadingIcon = { Icon(Icons.Default.Tune, null) },
+                                    onClick = { showMoreMenu = false; classicTabletMode = !classicTabletMode }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Customize Tools, Shortcuts & GPU (CUI)...") },
+                                    leadingIcon = { Icon(Icons.Default.Build, null) },
+                                    onClick = { showMoreMenu = false; showCustomizeDialog = true }
+                                )
+                            }
                         }
-                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Computer Mode (AutoCAD Classic View)") },
-                                leadingIcon = { Icon(Icons.Default.DesktopWindows, null, tint = CadCyan) },
-                                onClick = { showMoreMenu = false; viewModel.setComputerMode(true) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Plot / Print Preview (Full Screen)") },
-                                leadingIcon = { Icon(Icons.Default.Print, null) },
-                                onClick = { showMoreMenu = false; viewModel.setPlotPreview(true) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Full-Screen Canvas (Clean Screen)") },
-                                leadingIcon = { Icon(Icons.Default.Fullscreen, null) },
-                                onClick = { showMoreMenu = false; viewModel.setFullScreen(true) }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("Save As...") },
-                                leadingIcon = { Icon(Icons.Default.SaveAs, null) },
-                                onClick = { showMoreMenu = false; showSaveAsDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Import .cadmaster / DXF / DWG...") },
-                                leadingIcon = { Icon(Icons.Default.UploadFile, null) },
-                                onClick = { showMoreMenu = false; importLauncher.launch(arrayOf("*/*")) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Export (.cadmaster / DXF / PDF / SVG / PNG / JPG)...") },
-                                leadingIcon = { Icon(Icons.Default.FileDownload, null) },
-                                onClick = { showMoreMenu = false; showExportDialog = true }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("Cut Selection") },
-                                leadingIcon = { Icon(Icons.Default.ContentCut, null) },
-                                enabled = state.selectedEntities.isNotEmpty(),
-                                onClick = { showMoreMenu = false; viewModel.cutSelection() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Copy Selection") },
-                                leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
-                                enabled = state.selectedEntities.isNotEmpty(),
-                                onClick = { showMoreMenu = false; viewModel.copySelection() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Paste (${state.clipboardEntities.size})") },
-                                leadingIcon = { Icon(Icons.Default.ContentPaste, null) },
-                                enabled = state.clipboardEntities.isNotEmpty(),
-                                onClick = { showMoreMenu = false; viewModel.pasteSelection() }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("Layer Properties Manager...") },
-                                leadingIcon = { Icon(Icons.Default.Layers, null) },
-                                onClick = { showMoreMenu = false; showFullLayerManager = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Blocks Manager (BLOCK / INSERT)...") },
-                                leadingIcon = { Icon(Icons.Default.Widgets, null) },
-                                onClick = { showMoreMenu = false; showBlockManagerDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Design Properties (Title Block)...") },
-                                leadingIcon = { Icon(Icons.Default.Info, null) },
-                                onClick = { showMoreMenu = false; showDesignPropertiesDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Drawing Explorer (${state.document.entities.size})...") },
-                                leadingIcon = { Icon(Icons.Default.Search, null) },
-                                onClick = { showMoreMenu = false; showDrawingExplorerDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Drafting Settings (OSNAP / Grid)...") },
-                                leadingIcon = { Icon(Icons.Default.Settings, null) },
-                                onClick = { showMoreMenu = false; showDraftingSettingsDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Text Styles (STYLE)...") },
-                                leadingIcon = { Icon(Icons.Default.TextFields, null) },
-                                onClick = { showMoreMenu = false; showTextStyleDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Dimension Style (DIMSTYLE)...") },
-                                leadingIcon = { Icon(Icons.Default.Straighten, null) },
-                                onClick = { showMoreMenu = false; showDimSettingsDialog = true }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Drawing Units (${state.document.units.shortLabel})...") },
-                                leadingIcon = { Icon(Icons.Default.Tune, null) },
-                                onClick = { showMoreMenu = false; showUnitsDialog = true }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("Select All") },
-                                leadingIcon = { Icon(Icons.Default.SelectAll, null) },
-                                onClick = { showMoreMenu = false; viewModel.selectAll() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Deselect All") },
-                                leadingIcon = { Icon(Icons.Default.Close, null) },
-                                onClick = { showMoreMenu = false; viewModel.deselectAll() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Undo / Redo History (${state.undoCount} / ${state.redoCount})...") },
-                                leadingIcon = { Icon(Icons.Default.History, null) },
-                                onClick = { showMoreMenu = false; showHistoryDialog = true }
-                            )
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text(if (classicTabletMode) "Tablet Classic Rails: ON" else "Tablet Classic Rails: OFF") },
-                                leadingIcon = { Icon(Icons.Default.Tune, null) },
-                                onClick = { showMoreMenu = false; classicTabletMode = !classicTabletMode }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Customize Tools, Shortcuts & GPU (CUI)...") },
-                                leadingIcon = { Icon(Icons.Default.Build, null) },
-                                onClick = { showMoreMenu = false; showCustomizeDialog = true }
-                            )
+                    }
+
+                    if (isWideHeader) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = onNavigateBack,
+                                modifier = Modifier.testTag("workspace_back_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showRenameDialog = true }
+                                    .padding(horizontal = 6.dp)
+                            ) {
+                                Text(
+                                    text = state.document.name + if (state.document.isDirty) " *" else "",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${state.document.sourceFormat.label} • ${state.document.entities.size} entities • Layer: ${state.document.currentLayerName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.saveDrawing() },
+                                modifier = Modifier.testTag("workspace_save_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Save,
+                                    contentDescription = stringResource(R.string.cd_save),
+                                    tint = if (state.document.isDirty) CadAmber else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.undo() },
+                                enabled = state.canUndo,
+                                modifier = Modifier.testTag("workspace_undo_btn")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Undo,
+                                    contentDescription = state.undoDescription?.let { "Undo $it" }
+                                        ?: stringResource(R.string.cd_undo)
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.redo() },
+                                enabled = state.canRedo,
+                                modifier = Modifier.testTag("workspace_redo_btn")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Redo,
+                                    contentDescription = state.redoDescription?.let { "Redo $it" }
+                                        ?: stringResource(R.string.cd_redo)
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.setComputerMode(true) },
+                                modifier = Modifier.testTag("computer_mode_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.DesktopWindows,
+                                    contentDescription = "Computer Mode (PC View)",
+                                    tint = CadCyan
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.toggleFullScreen() },
+                                modifier = Modifier.testTag("fullscreen_preview_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Fullscreen,
+                                    contentDescription = "Full-Screen Canvas"
+                                )
+                            }
+                            moreMenuAnchor()
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = onNavigateBack,
+                                    modifier = Modifier.testTag("workspace_back_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { showRenameDialog = true }
+                                        .padding(horizontal = 6.dp)
+                                ) {
+                                    Text(
+                                        text = state.document.name + if (state.document.isDirty) " *" else "",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${state.document.sourceFormat.label} • ${state.document.entities.size} entities • Layer: ${state.document.currentLayerName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.saveDrawing() },
+                                    modifier = Modifier.testTag("workspace_save_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Save,
+                                        contentDescription = stringResource(R.string.cd_save),
+                                        tint = if (state.document.isDirty) CadAmber else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                moreMenuAnchor()
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                IconButton(
+                                    onClick = { viewModel.undo() },
+                                    enabled = state.canUndo,
+                                    modifier = Modifier.testTag("workspace_undo_btn")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Undo,
+                                        contentDescription = state.undoDescription?.let { "Undo $it" }
+                                            ?: stringResource(R.string.cd_undo)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.redo() },
+                                    enabled = state.canRedo,
+                                    modifier = Modifier.testTag("workspace_redo_btn")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Redo,
+                                        contentDescription = state.redoDescription?.let { "Redo $it" }
+                                            ?: stringResource(R.string.cd_redo)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.setComputerMode(true) },
+                                    modifier = Modifier.testTag("computer_mode_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Default.DesktopWindows,
+                                        contentDescription = "Computer Mode (PC View)",
+                                        tint = CadCyan
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.toggleFullScreen() },
+                                    modifier = Modifier.testTag("fullscreen_preview_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Fullscreen,
+                                        contentDescription = "Full-Screen Canvas"
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { viewModel.createNewDrawingInWorkspace(com.example.cad.model.CadSourceFormat.DWG) },
+                                    modifier = Modifier.testTag("compact_new_dwg_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = CadCyan)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("New DWG", color = CadCyan, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
                 }
@@ -1149,8 +1268,9 @@ fun CadWorkspaceScreen(
     if (showSaveAsDialog) {
         SaveAsDialog(
             currentName = state.document.name,
-            onConfirm = { newName ->
-                viewModel.saveAsCopy(newName)
+            currentFormat = state.document.sourceFormat,
+            onConfirm = { newName, format ->
+                viewModel.saveAsCopy(newName, format)
                 showSaveAsDialog = false
             },
             onDismiss = { showSaveAsDialog = false }

@@ -23,6 +23,7 @@ import com.example.cad.model.CadGridStyle
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLayout
 import com.example.cad.model.CadLineType
+import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadTextAlignment
 import com.example.cad.model.CadTextStyle
 import com.example.cad.model.CadUnitFormat
@@ -1860,25 +1861,48 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             _uiState.update {
                 it.copy(
                     document = saved,
-                    statusBannerMessage = "Saved '${saved.name}.dxf' safely (backup created)"
+                    statusBannerMessage = "Saved '${saved.name}.${saved.sourceFormat.extension}' safely (backup created)"
                 )
             }
         }
     }
 
-    fun saveAsCopy(newName: String) {
+    fun saveAsCopy(newName: String, format: CadSourceFormat? = null) {
         viewModelScope.launch {
             val clean = newName.trim().ifEmpty { "${_uiState.value.document.name}_Copy" }
-            val copyDoc = _uiState.value.document.copy(
+            val current = _uiState.value.document
+            val copyDoc = current.copy(
                 id = java.util.UUID.randomUUID().toString(),
-                name = clean
+                name = clean,
+                sourceFormat = format ?: current.sourceFormat
             )
             val saved = fileRepo.saveDrawingInternal(copyDoc, clearRecovery = true)
             loadedKey = saved.id to false
             _uiState.update {
                 it.copy(
                     document = saved,
-                    statusBannerMessage = "Saved copy as '${saved.name}.dxf'"
+                    statusBannerMessage = "Saved copy as '${saved.name}.${saved.sourceFormat.extension}'"
+                )
+            }
+        }
+    }
+
+    fun createNewDrawingInWorkspace(format: CadSourceFormat = CadSourceFormat.DWG) {
+        viewModelScope.launch {
+            val blank = com.example.cad.io.SampleDrawings.blankDrawing(
+                name = "${format.label}_Drawing_${System.currentTimeMillis() % 10000}",
+                units = userPreferences.value.defaultUnits,
+                sourceFormat = format
+            )
+            val saved = fileRepo.saveDrawingInternal(blank, clearRecovery = true)
+            val initialIndex = withContext(Dispatchers.Default) {
+                CadSpatialIndex.build(saved.entities, saved.blocks)
+            }
+            loadedKey = saved.id to false
+            setNewDocument(saved, prebuiltIndex = initialIndex)
+            _uiState.update {
+                it.copy(
+                    statusBannerMessage = "Created new .${format.extension.uppercase()} drawing '${saved.name}'"
                 )
             }
         }

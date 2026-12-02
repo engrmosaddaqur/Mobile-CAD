@@ -123,6 +123,14 @@ class CadFileRepository(
         FileOutputStream(mainFile).use { fos ->
             DxfWriter.write(doc, fos, precomputedBounds = bounds)
         }
+        if (doc.sourceFormat == CadSourceFormat.DWG) {
+            val dwgMirrorFile = File(drawingsDir, "${doc.id}.dwg")
+            runCatching {
+                FileOutputStream(dwgMirrorFile).use { fos ->
+                    DwgEngine.writeDwg(doc, fos)
+                }
+            }
+        }
         if (clearRecovery && autosaveFile.exists()) {
             autosaveFile.delete()
         }
@@ -209,22 +217,24 @@ class CadFileRepository(
             File(it.filePath).delete()
             File(it.autosavePath).delete()
             File(it.thumbnailPath).delete()
+            File(drawingsDir, "$id.dwg").delete()
         }
         dao.deleteById(id)
     }
 
     suspend fun importFromUri(uri: Uri): CadImportOutcome = withContext(Dispatchers.IO) {
         val displayName = resolveFileName(uri) ?: "Imported_Drawing"
-        val baseName = displayName.substringBeforeLast(".").ifBlank { displayName }
-        val ext = displayName.substringAfterLast(".", "").lowercase()
+        val cleanName = displayName.substringAfterLast("/").substringAfterLast(":")
+        val baseName = cleanName.substringBeforeLast(".").ifBlank { cleanName.ifBlank { "Imported_Drawing" } }
+        val ext = cleanName.substringAfterLast(".", "").lowercase()
 
         return@withContext try {
             val stream = context.contentResolver.openInputStream(uri)
                 ?: return@withContext CadImportOutcome.Error("Import Failed", "Could not open file stream.")
 
             BufferedInputStream(stream, 65536).use { bis ->
-                bis.mark(512)
-                val headerBuf = ByteArray(512)
+                bis.mark(16384)
+                val headerBuf = ByteArray(4096)
                 var headerRead = 0
                 while (headerRead < headerBuf.size) {
                     val n = bis.read(headerBuf, headerRead, headerBuf.size - headerRead)

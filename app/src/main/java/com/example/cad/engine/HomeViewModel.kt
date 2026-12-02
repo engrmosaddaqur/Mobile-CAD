@@ -108,4 +108,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissImportError() {
         _importError.value = null
     }
+
+    fun setComputerMode(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.updateComputerMode(enabled) }
+    }
 }

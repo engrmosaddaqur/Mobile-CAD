@@ -38,6 +38,7 @@ object CommandProcessor {
         "DIST", "AREA", "PERIMETER", "ID", "ZOOM", "ZE", "ZP", "ZA", "PAN",
         "LAYER", "BLOCKS", "EXPLORER", "DESIGNPROPS", "STYLE", "DIMSTYLE", "UNITS", "DSETTINGS", "PROPERTIES", "PREVIEW", "FULLSCREEN",
         "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU", "CUTCLIP", "COPYCLIP", "PASTECLIP",
+        "DESKTOP", "PCMODE", "COMPUTER", "CLASSIC", "MOBILEMODE",
         "ORTHO", "GRID", "OSNAP", "POLAR", "OTRACK", "LWT", "SELECTALL", "DESELECT", "SAVE", "HELP"
     )
 
@@ -205,6 +206,8 @@ object CommandProcessor {
             "PRE", "PREVIEW", "PLOTPREVIEW" -> ParsedCliInput.OpenDialog("PREVIEW")
             "FS", "FULLSCREEN", "CLEANSCREEN" -> ParsedCliInput.OpenDialog("FULLSCREEN")
             "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU" -> ParsedCliInput.OpenDialog("CUSTOMIZE")
+            "DESKTOP", "PC", "PCMODE", "COMPUTER", "CLASSIC" -> ParsedCliInput.OpenDialog("COMPUTER_MODE_ON")
+            "MOBILE", "MOBILEMODE", "PHONEMODE" -> ParsedCliInput.OpenDialog("COMPUTER_MODE_OFF")
             "ORTHO" -> ParsedCliInput.ToggleFlag("ORTHO")
             "GRID" -> ParsedCliInput.ToggleFlag("GRID")
             "OSNAP" -> ParsedCliInput.ToggleFlag("OSNAP")

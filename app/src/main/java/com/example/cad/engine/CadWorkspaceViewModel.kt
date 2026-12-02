@@ -828,6 +828,8 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 "CUT_CLIP" -> cutSelection()
                 "COPY_CLIP" -> copySelection()
                 "PASTE_CLIP" -> pasteSelection()
+                "COMPUTER_MODE_ON" -> setComputerMode(true)
+                "COMPUTER_MODE_OFF" -> setComputerMode(false)
                 else -> _uiState.update { it.copy(pendingOpenDialog = parsed.kind) }
             }
             is ParsedCliInput.UndoCommand -> undo(parsed.steps)
@@ -1937,6 +1939,20 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun clearBanner() = _uiState.update { it.copy(statusBannerMessage = null) }
     fun dismissErrorDialog() = _uiState.update { it.copy(errorDialogPair = null) }
     fun clearMeasurement() = _uiState.update { it.copy(measurement = null) }
+
+    fun setComputerMode(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.updateComputerMode(enabled) }
+        _uiState.update {
+            it.copy(
+                statusBannerMessage = if (enabled) "Computer Mode (AutoCAD Classic View) enabled" else "Switched back to Mobile View",
+                commandPrompt = if (enabled) "Computer Mode active — Full menus, classic vertical toolbars & inspector ready" else "Mobile View active"
+            )
+        }
+    }
+
+    fun setComputerModeScale(scale: Float) {
+        viewModelScope.launch { prefsRepo.updateComputerModeScale(scale) }
+    }
 
     private fun computeTouchSnapResolution(
         raw: Vec2,

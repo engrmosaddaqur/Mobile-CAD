@@ -39,4 +39,26 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("cad_drawing_canvas").assertIsDisplayed()
         composeRule.onNodeWithTag("command_line_input").assertIsDisplayed()
     }
+
+    @Test
+    fun `workspace toggles computer mode classic desktop view and exits back to mobile view`() {
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("new_drawing_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodesWithTag("computer_mode_btn").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("computer_mode_btn").performClick()
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodesWithTag("computer_mode_workspace").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("classic_menu_file").assertIsDisplayed()
+        composeRule.onNodeWithTag("classic_menu_draw").assertIsDisplayed()
+        composeRule.onNodeWithTag("classic_menu_modify").assertIsDisplayed()
+        composeRule.onNodeWithTag("cad_drawing_canvas").assertIsDisplayed()
+        composeRule.onNodeWithTag("computer_mode_exit_btn").performClick()
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodesWithTag("computer_mode_btn").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("computer_mode_btn").assertIsDisplayed()
+    }
 }

@@ -145,6 +145,40 @@ fun SettingsScreen(
             }
 
             item {
+                SettingSectionCard("Workspace View Mode") {
+                    SettingsSwitchRow(
+                        title = "Computer Mode (AutoCAD Classic View)",
+                        subtitle = "Show PC desktop layout with classic menu bar, side toolbars, and inspector panels inside mobile preview.",
+                        checked = preferences.computerModeEnabled,
+                        switchTag = "settings_computer_mode_switch",
+                        onCheckedChange = { scope.launch { prefsRepo.updateComputerMode(it) } }
+                    )
+                    if (preferences.computerModeEnabled) {
+                        Text(
+                            "Desktop Preview Scale",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        val scalePresets = listOf(
+                            0.60f to "60% Compact",
+                            0.75f to "75% Balanced",
+                            1.00f to "100% Native"
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            scalePresets.forEach { (presetScale, presetLabel) ->
+                                val isSelected = kotlin.math.abs(preferences.computerModeScale - presetScale) < 0.04f
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { scope.launch { prefsRepo.updateComputerModeScale(presetScale) } },
+                                    label = { Text(presetLabel) },
+                                    modifier = Modifier.testTag("pc_scale_chip_${(presetScale * 100).toInt()}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 SettingSectionCard("Drawing Canvas Background") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         CanvasBackgroundTheme.entries.forEach { bg ->
@@ -445,6 +479,7 @@ private fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    switchTag: String = "",
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -456,7 +491,11 @@ private fun SettingsSwitchRow(
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = if (switchTag.isNotEmpty()) Modifier.testTag(switchTag) else Modifier
+        )
     }
 }
 

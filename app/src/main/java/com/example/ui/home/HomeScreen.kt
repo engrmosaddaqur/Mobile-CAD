@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -92,6 +93,8 @@ fun HomeScreen(
     importError: Pair<String, String>?,
     isBusy: Boolean = false,
     defaultUnits: CadUnits,
+    computerModeEnabled: Boolean = false,
+    onToggleComputerMode: (Boolean) -> Unit = {},
     onNewDrawing: () -> Unit,
     onOpenDrawingPicker: () -> Unit,
     onCreateProject: (name: String, projectGroup: String, units: CadUnits) -> Unit,
@@ -242,10 +245,10 @@ fun HomeScreen(
 
             // 2. Hero Engineering Blueprint Card
             item {
-                Box(
+                    Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(176.dp)
+                        .height(188.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                 ) {
@@ -275,18 +278,46 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Surface(
-                                color = CadCyan.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(6.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    "Mobile CAD • .CADMASTER / DXF / DWG",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CadCyan,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                Surface(
+                                    color = CadCyan.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.weight(1f, fill = false)
+                                ) {
+                                    Text(
+                                        "Mobile CAD • .CADMASTER / DXF / DWG",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CadCyan,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                FilterChip(
+                                    selected = computerModeEnabled,
+                                    onClick = { onToggleComputerMode(!computerModeEnabled) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.DesktopWindows,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            if (computerModeEnabled) "PC Mode: ON" else "PC Mode",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("home_computer_mode_chip")
                                 )
                             }
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 "Draft, Dimension & Export Anywhere",
                                 style = MaterialTheme.typography.titleLarge,

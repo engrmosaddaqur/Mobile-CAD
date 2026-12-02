@@ -908,4 +908,13 @@ class CadPureEngineTest {
         assertEquals(25.0, otrackRes.point.x, 1e-6)
         assertEquals(80.0, otrackRes.point.y, 1e-6)
     }
+
+    @Test
+    fun `cli commands toggle computer mode and mobile mode cleanly`() {
+        assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("DESKTOP", null))
+        assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("PCMODE", null))
+        assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("COMPUTER", null))
+        assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("CLASSIC", null))
+        assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_OFF"), CommandProcessor.parse("MOBILEMODE", null))
+    }
 }

@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
                             importError = importError,
                             isBusy = isHomeBusy,
                             defaultUnits = prefs.defaultUnits,
+                            computerModeEnabled = prefs.computerModeEnabled,
+                            onToggleComputerMode = homeViewModel::setComputerMode,
                             onNewDrawing = {
                                 homeViewModel.createNewDrawing(
                                     name = "Drawing_${System.currentTimeMillis() % 10000}",
@@ -125,7 +127,8 @@ class MainActivity : ComponentActivity() {
 
                         CadWorkspaceScreen(
                             viewModel = workspaceVm,
-                            onNavigateBack = { navController.popBackStack() }
+                            onNavigateBack = { navController.popBackStack() },
+                            onNavigateHelp = { navController.navigate(ROUTE_HELP) }
                         )
                     }
 

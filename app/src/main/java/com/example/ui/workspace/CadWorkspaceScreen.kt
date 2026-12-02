@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FitScreen
@@ -152,7 +153,8 @@ import com.example.ui.theme.JetBrainsMonoFamily
 @Composable
 fun CadWorkspaceScreen(
     viewModel: CadWorkspaceViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateHelp: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
@@ -280,8 +282,40 @@ fun CadWorkspaceScreen(
                     .fillMaxSize()
                     .let { if (state.isFullScreen) it else it.statusBarsPadding().navigationBarsPadding() }
             ) {
+            if (!state.isFullScreen && prefs.computerModeEnabled) {
+                ComputerModeWorkspace(
+                    state = state,
+                    prefs = prefs,
+                    viewModel = viewModel,
+                    commandText = commandText,
+                    onCommandTextChange = { commandText = it },
+                    onSubmitCommand = {
+                        viewModel.submitCommandInput(commandText)
+                        commandText = ""
+                    },
+                    onCliFocusChanged = { cliFieldFocused = it },
+                    onNavigateBack = onNavigateBack,
+                    onNavigateHelp = onNavigateHelp,
+                    onOpenImport = { importLauncher.launch(arrayOf("*/*")) },
+                    onOpenExport = { showExportDialog = true },
+                    onOpenSaveAs = { showSaveAsDialog = true },
+                    onOpenRename = { showRenameDialog = true },
+                    onOpenFullLayerManager = { showFullLayerManager = true },
+                    onOpenBlockManager = { showBlockManagerDialog = true },
+                    onOpenInsertBlock = { showInsertBlockDialog = true },
+                    onOpenDesignProperties = { showDesignPropertiesDialog = true },
+                    onOpenDrawingExplorer = { showDrawingExplorerDialog = true },
+                    onOpenDraftingSettings = { showDraftingSettingsDialog = true },
+                    onOpenTextStyleDialog = { showTextStyleDialog = true },
+                    onOpenDimSettings = { showDimSettingsDialog = true },
+                    onOpenUnitsDialog = { showUnitsDialog = true },
+                    onOpenHistoryDialog = { showHistoryDialog = true },
+                    onOpenCustomizeDialog = { showCustomizeDialog = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
             if (!state.isFullScreen) {
-            // 1. TOP BAR: Back | Drawing Name | Save | Undo | Redo | Fullscreen | More Options
+            // 1. TOP BAR: Back | Drawing Name | Save | Undo | Redo | PC Mode | Fullscreen | More Options
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 3.dp,
@@ -354,6 +388,16 @@ fun CadWorkspaceScreen(
                         )
                     }
                     IconButton(
+                        onClick = { viewModel.setComputerMode(true) },
+                        modifier = Modifier.testTag("computer_mode_btn")
+                    ) {
+                        Icon(
+                            Icons.Default.DesktopWindows,
+                            contentDescription = "Computer Mode (PC View)",
+                            tint = CadCyan
+                        )
+                    }
+                    IconButton(
                         onClick = { viewModel.toggleFullScreen() },
                         modifier = Modifier.testTag("fullscreen_preview_btn")
                     ) {
@@ -370,6 +414,11 @@ fun CadWorkspaceScreen(
                             Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_more_options))
                         }
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Computer Mode (AutoCAD Classic View)") },
+                                leadingIcon = { Icon(Icons.Default.DesktopWindows, null, tint = CadCyan) },
+                                onClick = { showMoreMenu = false; viewModel.setComputerMode(true) }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Plot / Print Preview (Full Screen)") },
                                 leadingIcon = { Icon(Icons.Default.Print, null) },
@@ -912,6 +961,7 @@ fun CadWorkspaceScreen(
                 }
             }
             } // end if (!state.isFullScreen) bottom chrome
+            } // end else (mobile / fullscreen mode)
         }
 
             AnimatedVisibility(visible = state.isBusy) {
@@ -1502,7 +1552,7 @@ private fun WorkspaceTabButton(
 }
 
 @Composable
-private fun ModelLayoutTabsRow(
+internal fun ModelLayoutTabsRow(
     state: CadWorkspaceUiState,
     onSwitchLayout: (String) -> Unit,
     onAddLayout: () -> Unit,
@@ -1572,7 +1622,7 @@ private fun ModelLayoutTabsRow(
 }
 
 @Composable
-private fun CommandLineBar(
+internal fun CommandLineBar(
     state: CadWorkspaceUiState,
     commandText: String,
     onCommandTextChange: (String) -> Unit,
@@ -1678,7 +1728,7 @@ private fun CommandLineBar(
 }
 
 @Composable
-private fun CadStatusBar(
+internal fun CadStatusBar(
     state: CadWorkspaceUiState,
     onToggleOsnap: () -> Unit,
     onToggleOsnapMode: (com.example.cad.model.OsnapType) -> Unit,
@@ -2049,7 +2099,7 @@ private fun PlotPreviewOverlay(
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

@@ -3,6 +3,19 @@
 
 Mobile CAD is a cross-platform 2D Computer-Aided Design application for **Android Smartphones**, **Android Tablets**, and **Windows Desktop (Windows 10/11 `.exe`)**, inspired by the classic AutoCAD 2007 workspace while supporting touch gestures, adaptive tablet rails, and hardware-accelerated rendering.
 
+## Download on GitHub (Android `.APK` & Windows `.EXE`)
+
+Every push or manual run of **Actions -> Build & Release Mobile CAD (APK + AAB + Windows EXE)** automatically builds and publishes ready-to-install files under **Releases -> Mobile CAD Latest** (and as workflow **Artifacts**):
+
+| Platform | File | Direct GitHub Release Link |
+| :--- | :--- | :--- |
+| **Android Phone / Tablet** | `Mobile_CAD-debug.apk` | [Download Android APK](releases/latest/download/Mobile_CAD-debug.apk) |
+| **Android App Bundle** | `Mobile_CAD-debug.aab` | [Download Android AAB](releases/latest/download/Mobile_CAD-debug.aab) |
+| **Windows 10 / 11 Installer** | `Mobile_CAD-Setup-1.0.0.exe` | [Download Windows Setup (.EXE)](releases/latest/download/Mobile_CAD-Setup-1.0.0.exe) |
+| **Windows 10 / 11 Portable** | `Mobile_CAD-windows-x64.zip` | [Download Portable Zip (`Mobile CAD.exe`)](releases/latest/download/Mobile_CAD-windows-x64.zip) |
+
+> **First-time GitHub setup tip:** After pushing to GitHub, open the **Actions** tab and verify `Build & Release Mobile CAD (APK + AAB + Windows EXE)` finishes green, or click **Run workflow** manually. If Releases do not appear, check **Settings -> Actions -> General -> Workflow permissions** and enable **Read and write permissions**.
+
 ## Core Architecture
 1. **Shared CAD Core Engine (`com.example.cad.{model,geometry,engine,io}`)**
    - **Entities (`CadEntities.kt`)**: `CadLine`, `CadPolyline`, `CadCircle`, `CadArc`, `CadEllipse`, `CadSpline`, `CadPoint`, `CadRay`, `CadXLine`, `CadMultiline`, `CadHatch`, `CadText` (Single & Multiline `MTEXT`), `CadBlockReference`, and `CadDimension` (Linear, Aligned, Angular, Radius, Diameter, Arc Length, Continue, Baseline, Ordinate, Leader, Multileader).

@@ -35,6 +35,8 @@ data class UserPreferences(
     val snapAperturePx: Float = 24f,
     val polarIncrementDeg: Double = 45.0,
     val showCrosshairCoords: Boolean = true,
+    val computerModeEnabled: Boolean = false,
+    val computerModeScale: Float = 0.62f,
     val customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig()
 )
 
@@ -55,6 +57,8 @@ class UserPreferencesRepository(private val context: Context) {
         val SNAP_APERTURE_PX = floatPreferencesKey("snap_aperture_px")
         val POLAR_INC = doublePreferencesKey("polar_increment_deg")
         val SHOW_COORDS = booleanPreferencesKey("show_crosshair_coords")
+        val COMPUTER_MODE = booleanPreferencesKey("computer_mode_enabled")
+        val COMPUTER_MODE_SCALE = floatPreferencesKey("computer_mode_scale")
         val CUSTOMIZATION = stringPreferencesKey("workspace_customization_v1")
     }
 
@@ -74,6 +78,8 @@ class UserPreferencesRepository(private val context: Context) {
             snapAperturePx = prefs[Keys.SNAP_APERTURE_PX] ?: 24f,
             polarIncrementDeg = prefs[Keys.POLAR_INC] ?: 45.0,
             showCrosshairCoords = prefs[Keys.SHOW_COORDS] ?: true,
+            computerModeEnabled = prefs[Keys.COMPUTER_MODE] ?: false,
+            computerModeScale = (prefs[Keys.COMPUTER_MODE_SCALE] ?: 0.62f).coerceIn(0.50f, 1.0f),
             customization = WorkspaceCustomizationConfig.decode(prefs[Keys.CUSTOMIZATION])
         )
     }
@@ -131,5 +137,13 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun updateCustomization(config: WorkspaceCustomizationConfig) {
         context.cadPrefsDataStore.edit { it[Keys.CUSTOMIZATION] = config.encode() }
+    }
+
+    suspend fun updateComputerMode(enabled: Boolean) {
+        context.cadPrefsDataStore.edit { it[Keys.COMPUTER_MODE] = enabled }
+    }
+
+    suspend fun updateComputerModeScale(scale: Float) {
+        context.cadPrefsDataStore.edit { it[Keys.COMPUTER_MODE_SCALE] = scale.coerceIn(0.50f, 1.0f) }
     }
 }

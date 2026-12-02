@@ -129,6 +129,14 @@ jobs:
           path: release-assets/Mobile_CAD-debug.aab
           if-no-files-found: error
 
+      - name: Summarize Android Build
+        run: |
+          {
+            echo "### Android Build Ready"
+            echo "- \`Mobile_CAD-debug.apk\` ($(du -h release-assets/Mobile_CAD-debug.apk | awk '{print $1}'))"
+            echo "- \`Mobile_CAD-debug.aab\` ($(du -h release-assets/Mobile_CAD-debug.aab | awk '{print $1}'))"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   build-windows-exe:
     name: Build Windows EXE (Installer + Portable)
     runs-on: windows-latest
@@ -230,7 +238,7 @@ jobs:
             }
           }
 
-          $jpackageArgs = @(
+          $baseJpackageArgs = @(
             "--type", "app-image",
             "--name", "Mobile CAD",
             "--input", $stagingInput,
@@ -240,14 +248,25 @@ jobs:
             "--vendor", "Mobile CAD",
             "--dest", $outDir
           )
+
+          $jpackageSucceeded = $false
           if ($useIcon) {
-            $jpackageArgs += @("--icon", $icoPath)
+            $iconArgs = $baseJpackageArgs + @("--icon", $icoPath)
+            & jpackage @iconArgs
+            if ($LASTEXITCODE -eq 0) {
+              $jpackageSucceeded = $true
+            } else {
+              Write-Warning "jpackage with custom icon exited $LASTEXITCODE; retrying without --icon..."
+              if (Test-Path "$outDir/Mobile CAD") { Remove-Item -Recurse -Force "$outDir/Mobile CAD" }
+            }
+          }
+          if (-not $jpackageSucceeded) {
+            & jpackage @baseJpackageArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "jpackage failed with exit code $LASTEXITCODE"
+            }
           }
 
-          & jpackage @jpackageArgs
-          if ($LASTEXITCODE -ne 0) {
-            throw "jpackage failed with exit code $LASTEXITCODE"
-          }
           $exePath = Join-Path $outDir "Mobile CAD/Mobile CAD.exe"
           if (-not (Test-Path $exePath)) {
             throw "Expected executable not found at $exePath"
@@ -275,7 +294,18 @@ jobs:
             $cmd = Get-Command iscc -ErrorAction SilentlyContinue
             if ($cmd) { $iscc = $cmd.Source }
           }
-          if (-not $iscc) {
+
+          $makensisCandidates = @(
+            "C:\Program Files (x86)\NSIS\makensis.exe",
+            "C:\Program Files\NSIS\makensis.exe"
+          )
+          $makensis = $makensisCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $makensis) {
+            $cmdNsis = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($cmdNsis) { $makensis = $cmdNsis.Source }
+          }
+
+          if (-not $iscc -and -not $makensis) {
             $prevPref = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             choco install innosetup -y --no-progress
@@ -336,15 +366,7 @@ jobs:
           }
 
           if (-not $builtInstaller) {
-            $makensis = @(
-              "C:\Program Files (x86)\NSIS\makensis.exe",
-              "C:\Program Files\NSIS\makensis.exe"
-            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-            if (-not $makensis) {
-              $cmdNsis = Get-Command makensis -ErrorAction SilentlyContinue
-              if ($cmdNsis) { $makensis = $cmdNsis.Source }
-            }
-            if (-not $makensis) {
+            if (-not $makensis -or -not (Test-Path $makensis)) {
               throw "Neither Inno Setup (ISCC.exe) nor NSIS (makensis.exe) is available to package Mobile_CAD-Setup-1.0.0.exe"
             }
             Write-Host "Compiling Windows installer with NSIS: $makensis"
@@ -361,12 +383,12 @@ jobs:
               'UninstPage instfiles',
               'Section "Install"',
               '  SetOutPath "$INSTDIR"',
-              "  File /r `"$appImageDir\*`"",
+              "  File /r `"$appImageDir\*.*`"",
               '  WriteUninstaller "$INSTDIR\Uninstall.exe"',
               '  CreateDirectory "$SMPROGRAMS\Mobile CAD"',
-              '  CreateShortCut "$SMPROGRAMS\Mobile CAD\Mobile CAD.lnk" "$INSTDIR\Mobile CAD.exe"',
-              '  CreateShortCut "$SMPROGRAMS\Mobile CAD\Uninstall.lnk" "$INSTDIR\Uninstall.exe"',
-              '  CreateShortCut "$DESKTOP\Mobile CAD.lnk" "$INSTDIR\Mobile CAD.exe"',
+              '  CreateShortcut "$SMPROGRAMS\Mobile CAD\Mobile CAD.lnk" "$INSTDIR\Mobile CAD.exe"',
+              '  CreateShortcut "$SMPROGRAMS\Mobile CAD\Uninstall.lnk" "$INSTDIR\Uninstall.exe"',
+              '  CreateShortcut "$DESKTOP\Mobile CAD.lnk" "$INSTDIR\Mobile CAD.exe"',
               'SectionEnd',
               'Section "Uninstall"',
               '  Delete "$DESKTOP\Mobile CAD.lnk"',
@@ -404,6 +426,8 @@ jobs:
     name: Publish Synced APK, AAB & Windows EXE Release
     needs: [build-apk, build-windows-exe]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -449,33 +473,21 @@ jobs:
           AAB_SIZE=$(du -h release-assets/Mobile_CAD-debug.aab | awk '{print $1}')
           SETUP_SIZE=$(du -h release-assets/Mobile_CAD-Setup-1.0.0.exe | awk '{print $1}')
           ZIP_SIZE=$(du -h release-assets/Mobile_CAD-windows-x64.zip | awk '{print $1}')
+          BASE_DL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/latest/download"
 
           printf '%s\n' \
-            "Synchronized Mobile CAD build from commit \`${GITHUB_SHA}\` (\`${GITHUB_REF_NAME}\`)." \
+            "Synchronized Mobile CAD build from commit \`${GITHUB_SHA}\` (\`${GITHUB_REF_NAME}\`, Build #${GITHUB_RUN_NUMBER})." \
             "" \
-            "- **Android APK:** \`Mobile_CAD-debug.apk\` (${APK_SIZE}) — SHA256: \`${APK_SHA}\`" \
-            "- **Android App Bundle (.aab):** \`Mobile_CAD-debug.aab\` (${AAB_SIZE}) — SHA256: \`${AAB_SHA}\`" \
-            "- **Windows 64-bit Installer (.exe):** \`Mobile_CAD-Setup-1.0.0.exe\` (${SETUP_SIZE}) — SHA256: \`${SETUP_SHA}\`" \
-            "- **Windows 64-bit Portable Bundle (.zip):** \`Mobile_CAD-windows-x64.zip\` (${ZIP_SIZE}, extract and run \`Mobile CAD.exe\`) — SHA256: \`${ZIP_SHA}\`" \
+            "### Direct Downloads" \
+            "- **Android APK:** [Download \`Mobile_CAD-debug.apk\`](${BASE_DL}/Mobile_CAD-debug.apk) (${APK_SIZE}) — SHA256: \`${APK_SHA}\`" \
+            "- **Windows Installer (.exe):** [Download \`Mobile_CAD-Setup-1.0.0.exe\`](${BASE_DL}/Mobile_CAD-Setup-1.0.0.exe) (${SETUP_SIZE}) — SHA256: \`${SETUP_SHA}\`" \
+            "- **Windows Portable (.zip):** [Download \`Mobile_CAD-windows-x64.zip\`](${BASE_DL}/Mobile_CAD-windows-x64.zip) (${ZIP_SIZE}, extract and run \`Mobile CAD.exe\`) — SHA256: \`${ZIP_SHA}\`" \
+            "- **Android App Bundle (.aab):** [Download \`Mobile_CAD-debug.aab\`](${BASE_DL}/Mobile_CAD-debug.aab) (${AAB_SIZE}) — SHA256: \`${AAB_SHA}\`" \
             > release_notes.md
 
           if gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release delete latest --repo "${GITHUB_REPOSITORY}" --yes 2>/dev/null || true
-            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" 2>/dev/null || true
-            sleep 4
-          fi
-
-          if ! gh release create latest \
-            release-assets/Mobile_CAD-debug.apk \
-            release-assets/Mobile_CAD-debug.aab \
-            release-assets/Mobile_CAD-Setup-1.0.0.exe \
-            release-assets/Mobile_CAD-windows-x64.zip \
-            --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" \
-            --latest \
-            --title "Mobile CAD Latest (Android APK/AAB + Windows EXE)" \
-            --notes-file release_notes.md; then
-            sleep 4
+            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" \
+              -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release upload latest \
               release-assets/Mobile_CAD-debug.apk \
               release-assets/Mobile_CAD-debug.aab \
@@ -488,4 +500,24 @@ jobs:
               --latest \
               --title "Mobile CAD Latest (Android APK/AAB + Windows EXE)" \
               --notes-file release_notes.md
+          else
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" >/dev/null 2>&1 || true
+            gh release create latest \
+              release-assets/Mobile_CAD-debug.apk \
+              release-assets/Mobile_CAD-debug.aab \
+              release-assets/Mobile_CAD-Setup-1.0.0.exe \
+              release-assets/Mobile_CAD-windows-x64.zip \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --latest \
+              --title "Mobile CAD Latest (Android APK/AAB + Windows EXE)" \
+              --notes-file release_notes.md
           fi
+
+          {
+            echo "## Mobile CAD Download Links (GitHub Releases)"
+            echo "- [Android APK (\`Mobile_CAD-debug.apk\`)](${BASE_DL}/Mobile_CAD-debug.apk) (${APK_SIZE})"
+            echo "- [Windows Setup (\`Mobile_CAD-Setup-1.0.0.exe\`)](${BASE_DL}/Mobile_CAD-Setup-1.0.0.exe) (${SETUP_SIZE})"
+            echo "- [Windows Portable (\`Mobile_CAD-windows-x64.zip\`)](${BASE_DL}/Mobile_CAD-windows-x64.zip) (${ZIP_SIZE})"
+            echo "- [Android App Bundle (\`Mobile_CAD-debug.aab\`)](${BASE_DL}/Mobile_CAD-debug.aab) (${AAB_SIZE})"
+          } >> "$GITHUB_STEP_SUMMARY"

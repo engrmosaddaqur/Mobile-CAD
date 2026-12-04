@@ -12,7 +12,6 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,7 +25,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
@@ -44,7 +45,6 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -98,7 +98,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.example.cad.engine.ActiveTool
 import com.example.cad.engine.CadWorkspaceUiState
 import com.example.cad.engine.ModifyTool
@@ -302,15 +304,18 @@ fun CadCanvasView(
         }
     }
 
-    BoxWithConstraints(
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { sz ->
+                containerSize = sz
                 onViewportSizeChanged(sz.width.toFloat(), sz.height.toFloat())
             }
     ) {
-        val containerWidthPx = constraints.maxWidth.toFloat()
-        val containerHeightPx = constraints.maxHeight.toFloat()
+        val containerWidthPx = containerSize.width.toFloat()
+        val containerHeightPx = containerSize.height.toFloat()
 
         Canvas(
             modifier = Modifier
@@ -620,7 +625,7 @@ fun CadCanvasView(
                 wPx > 10 &&
                 hPx > 10
 
-            if (canTransformCachedGesture && cachedBmp != null && cachedKey != null) {
+            if (canTransformCachedGesture) {
                 // Fast GPU texture transform during active pinch/pan on huge DWGs (>1500 entities)
                 val cachedVp = cachedKey.viewport
                 val relScale = (activeVp.zoom / cachedVp.zoom.coerceAtLeast(1e-6)).toFloat()
@@ -724,7 +729,7 @@ fun CadCanvasView(
                 state.armedGripStretch != null ||
                 (state.activeTool !is ActiveTool.Select && state.activeTool !is ActiveTool.Pan && state.activeTool !is ActiveTool.ZoomWindow)
             )
-        if (showLoupe && dragScreenPos != null) {
+        if (showLoupe) {
             val loupeDiameterDp = 126.dp
             val loupeSizePx = with(density) { loupeDiameterDp.toPx() }
             val verticalOffsetPx = with(density) { 130.dp.toPx() }
@@ -1185,8 +1190,8 @@ fun CadCanvasView(
                     onSubmit = onSubmitDynamicInput,
                     onCancel = onDismissDynamicInputEditor,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 12.dp, vertical = dynBottomOffsetDp)
+                        .align(Alignment.Center)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             } else {
                 val distStr = CadFormatter.formatLength(
@@ -1284,7 +1289,7 @@ fun CadCanvasView(
                         GripActionPill("Copy", Icons.Default.ContentCopy, Color(0xFFECF2F8), "grip_action_copy") {
                             onGripModify(ModifyTool.COPY, gripMenu.worldPos, gripMenu.entityId)
                         }
-                        GripActionPill("Rotate", Icons.Default.RotateRight, Color(0xFFECF2F8), "grip_action_rotate") {
+                        GripActionPill("Rotate", Icons.AutoMirrored.Filled.RotateRight, Color(0xFFECF2F8), "grip_action_rotate") {
                             onGripModify(ModifyTool.ROTATE, gripMenu.worldPos, gripMenu.entityId)
                         }
                         GripActionPill("Scale", Icons.Default.ZoomOutMap, Color(0xFFECF2F8), "grip_action_scale") {
@@ -1354,154 +1359,159 @@ private fun DynamicInputQuickEditorCard(
     val isRotate = tool is ActiveTool.Modify && tool.tool == ModifyTool.ROTATE && !isGripStretch
     val isScale = tool is ActiveTool.Modify && tool.tool == ModifyTool.SCALE && !isGripStretch
 
-    Surface(
-        color = Color(0xF5111A26),
-        shape = RoundedCornerShape(16.dp),
-        shadowElevation = 12.dp,
-        modifier = modifier
-            .widthIn(max = 380.dp)
-            .border(1.5.dp, CadCyan.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
-            .testTag("dynamic_input_editor")
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    Dialog(onDismissRequest = onCancel) {
+        Surface(
+            color = Color(0xF5111A26),
+            shape = RoundedCornerShape(16.dp),
+            shadowElevation = 12.dp,
+            modifier = modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .border(1.5.dp, CadCyan.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+                .testTag("dynamic_input_editor")
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = if (isGripStretch) "Precision Grip Stretch" else "Dynamic Input — ${tool.displayName}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = CadCyan
-                )
-                IconButton(
-                    onClick = onCancel,
-                    modifier = Modifier.size(36.dp).testTag("dynamic_input_cancel_btn")
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close dynamic input", tint = Color(0xFF9FB0C7), modifier = Modifier.size(18.dp))
-                }
-            }
-
-            if (!isRotate && !isScale) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = polarMode,
-                        onClick = {
-                            polarMode = true
-                            primaryText = String.format(Locale.US, "%.2f", initialDist)
-                            secondaryText = String.format(Locale.US, "%.1f", initialAngleDeg)
-                        },
-                        label = { Text("Polar (L / ∠)", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("dynamic_input_mode_polar")
-                    )
-                    FilterChip(
-                        selected = !polarMode,
-                        onClick = {
-                            polarMode = false
-                            primaryText = String.format(Locale.US, "%.2f", initialDx)
-                            secondaryText = String.format(Locale.US, "%.2f", initialDy)
-                        },
-                        label = { Text("Delta (ΔX / ΔY)", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("dynamic_input_mode_delta")
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (!isRotate) {
-                    OutlinedTextField(
-                        value = primaryText,
-                        onValueChange = { primaryText = it },
-                        singleLine = true,
-                        label = {
-                            Text(
-                                when {
-                                    isScale -> "Scale Factor"
-                                    polarMode -> "Length ($unitLabel)"
-                                    else -> "ΔX ($unitLabel)"
-                                },
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f).testTag("dynamic_input_primary_field")
-                    )
-                }
-                if (!isScale) {
-                    OutlinedTextField(
-                        value = secondaryText,
-                        onValueChange = { secondaryText = it },
-                        singleLine = true,
-                        label = {
-                            Text(
-                                if (polarMode || isRotate) "Angle (°)" else "ΔY ($unitLabel)",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f).testTag("dynamic_input_secondary_field")
-                    )
-                }
-            }
-
-            if (polarMode && !isScale) {
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    listOf("0", "45", "90", "135", "180", "270").forEach { preset ->
-                        Surface(
-                            color = Color(0xFF1D2B3E),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .clickable { secondaryText = preset }
-                                .border(1.dp, Color(0xFF334763), RoundedCornerShape(8.dp))
-                        ) {
-                            Text(
-                                text = "$preset°",
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CadAmber,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                    Text(
+                        text = if (isGripStretch) "Precision Grip Stretch" else "Dynamic Input — ${tool.displayName}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = CadCyan
+                    )
+                    IconButton(
+                        onClick = onCancel,
+                        modifier = Modifier.size(36.dp).testTag("dynamic_input_cancel_btn")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close dynamic input", tint = Color(0xFF9FB0C7), modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                if (!isRotate && !isScale) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = polarMode,
+                            onClick = {
+                                polarMode = true
+                                primaryText = String.format(Locale.US, "%.2f", initialDist)
+                                secondaryText = String.format(Locale.US, "%.1f", initialAngleDeg)
+                            },
+                            label = { Text("Polar (L / ∠)", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("dynamic_input_mode_polar")
+                        )
+                        FilterChip(
+                            selected = !polarMode,
+                            onClick = {
+                                polarMode = false
+                                primaryText = String.format(Locale.US, "%.2f", initialDx)
+                                secondaryText = String.format(Locale.US, "%.2f", initialDy)
+                            },
+                            label = { Text("Delta (ΔX / ΔY)", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("dynamic_input_mode_delta")
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!isRotate) {
+                        OutlinedTextField(
+                            value = primaryText,
+                            onValueChange = { primaryText = it },
+                            singleLine = true,
+                            label = {
+                                Text(
+                                    when {
+                                        isScale -> "Scale Factor"
+                                        polarMode -> "Length ($unitLabel)"
+                                        else -> "ΔX ($unitLabel)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("dynamic_input_primary_field")
+                        )
+                    }
+                    if (!isScale) {
+                        OutlinedTextField(
+                            value = secondaryText,
+                            onValueChange = { secondaryText = it },
+                            singleLine = true,
+                            label = {
+                                Text(
+                                    if (polarMode || isRotate) "Angle (°)" else "ΔY ($unitLabel)",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("dynamic_input_secondary_field")
+                        )
+                    }
+                }
+
+                if (polarMode && !isScale) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("0", "45", "90", "135", "180", "270").forEach { preset ->
+                            Surface(
+                                color = Color(0xFF1D2B3E),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .clickable { secondaryText = preset }
+                                    .border(1.dp, Color(0xFF334763), RoundedCornerShape(8.dp))
+                            ) {
+                                Text(
+                                    text = "$preset°",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CadAmber,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onCancel) {
-                    Text("Cancel", color = Color(0xFF9FB0C7))
-                }
-                Spacer(Modifier.size(8.dp))
-                Button(
-                    onClick = {
-                        val v1 = primaryText.trim().toDoubleOrNull()
-                        val v2 = secondaryText.trim().toDoubleOrNull()
-                        when {
-                            isRotate -> onSubmit(null, v2, null, null)
-                            isScale -> onSubmit(v1, null, null, null)
-                            polarMode -> onSubmit(v1, v2, null, null)
-                            else -> onSubmit(null, null, v1, v2)
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CadCyan, contentColor = Color(0xFF0A121D)),
-                    modifier = Modifier.testTag("dynamic_input_apply_btn")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(4.dp))
-                    Text("Apply", fontWeight = FontWeight.Bold)
+                    TextButton(onClick = onCancel) {
+                        Text("Cancel", color = Color(0xFF9FB0C7))
+                    }
+                    Spacer(Modifier.size(8.dp))
+                    Button(
+                        onClick = {
+                            val v1 = primaryText.trim().toDoubleOrNull()
+                            val v2 = secondaryText.trim().toDoubleOrNull()
+                            when {
+                                isRotate -> onSubmit(null, v2, null, null)
+                                isScale -> onSubmit(v1, null, null, null)
+                                polarMode -> onSubmit(v1, v2, null, null)
+                                else -> onSubmit(null, null, v1, v2)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CadCyan, contentColor = Color(0xFF0A121D)),
+                        modifier = Modifier.testTag("dynamic_input_apply_btn")
+                    ) {
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text("Apply", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

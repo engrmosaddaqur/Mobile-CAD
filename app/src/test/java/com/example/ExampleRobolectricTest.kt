@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -110,6 +111,9 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("dynamic_input_secondary_field").performTextReplacement("0")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("dynamic_input_apply_btn").performClick()
+        composeRule.waitUntil(timeoutMillis = 4000) {
+            composeRule.onAllNodesWithTag("dynamic_input_editor").fetchSemanticsNodes().isEmpty()
+        }
 
         composeRule.waitUntil(timeoutMillis = 6000) {
             composeRule.onAllNodesWithText("1 entities", substring = true).fetchSemanticsNodes().isNotEmpty()

@@ -57,6 +57,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
+data class GripQuickMenuTarget(
+    val entityId: String,
+    val gripIndex: Int,
+    val worldPos: Vec2,
+    val entityLayer: String
+)
+
 data class CadWorkspaceUiState(
     val document: CadDocument = CadDocument(),
     val viewport: ViewportState = ViewportState(),
@@ -99,10 +106,25 @@ data class CadWorkspaceUiState(
     val clipboardEntities: List<CadEntity> = emptyList(),
     val pendingOpenDialog: String? = null,
     val showCanvasContextMenu: Boolean = false,
+    val gripQuickMenuTarget: GripQuickMenuTarget? = null,
+    val armedGripStretch: GripQuickMenuTarget? = null,
+    val showDynamicInputEditor: Boolean = false,
     val lastCommandInput: String = "LINE",
     val customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig(),
     val spatialIndex: CadSpatialIndex? = null
 ) {
+    val activeDynamicAnchor: Vec2?
+        get() {
+            armedGripStretch?.let { return it.worldPos }
+            session.collectedPoints.lastOrNull()?.let { return it }
+            val dragging = session.draggingGrip
+            if (dragging != null) {
+                val ent = document.entities.firstOrNull { it.id == dragging.first }
+                if (ent != null) return GeometryOperations.gripsOf(ent).getOrNull(dragging.second)
+            }
+            return null
+        }
+
     val selectedEntities: List<CadEntity>
         get() {
             val idx = spatialIndex
@@ -119,14 +141,32 @@ data class CadWorkspaceUiState(
         }
 
     val previewGeometry: PreviewGeometry
-        get() = CadToolExecutor.buildPreview(
-            activeTool = activeTool,
-            session = session,
-            cursorWorld = lockedSnap?.point ?: snapResult?.point ?: cursorWorld,
-            doc = document,
-            config = toolConfig,
-            rectSelectionDrag = rectSelectionDrag
-        )
+        get() {
+            val armed = armedGripStretch
+            val cur = lockedSnap?.point ?: snapResult?.point ?: cursorWorld
+            if (armed != null && cur != null) {
+                val ent = document.entities.firstOrNull { it.id == armed.entityId }
+                if (ent != null) {
+                    val ghost = GeometryOperations.moveGrip(ent, armed.gripIndex, cur)
+                    val guide = CadLine(layerName = "CONSTRUCTION", start = armed.worldPos, end = cur)
+                    val d = armed.worldPos.distanceTo(cur)
+                    val ang = (cur - armed.worldPos).angleDeg()
+                    return PreviewGeometry(
+                        entities = listOf(ghost, guide),
+                        measurementText = String.format(java.util.Locale.US, "%.2f %s  ∠%.1f°", d, document.units.shortLabel, ang),
+                        measurementAnchor = cur
+                    )
+                }
+            }
+            return CadToolExecutor.buildPreview(
+                activeTool = activeTool,
+                session = session,
+                cursorWorld = cur,
+                doc = document,
+                config = toolConfig,
+                rectSelectionDrag = rectSelectionDrag
+            )
+        }
 }
 
 class CadWorkspaceViewModel(application: Application) : AndroidViewModel(application) {
@@ -436,6 +476,61 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
+    private fun findHitGrip(raw: Vec2, state: CadWorkspaceUiState): GripQuickMenuTarget? {
+        val gripTol = SnapEngine.computeTouchSnapToleranceWorld(
+            snapAperturePx = 28f,
+            density = state.canvasDensity,
+            zoom = state.viewport.zoom,
+            isTouchInput = true,
+            touchScale = 1.25f
+        )
+        var best: GripQuickMenuTarget? = null
+        var bestDist = gripTol
+        for (entity in state.selectedEntities) {
+            val grips = GeometryOperations.gripsOf(entity)
+            grips.forEachIndexed { idx, g ->
+                val d = g.distanceTo(raw)
+                if (d <= bestDist) {
+                    bestDist = d
+                    best = GripQuickMenuTarget(
+                        entityId = entity.id,
+                        gripIndex = idx,
+                        worldPos = g,
+                        entityLayer = entity.layerName
+                    )
+                }
+            }
+        }
+        return best
+    }
+
+    private fun commitArmedGripStretch(targetPoint: Vec2) {
+        val state = _uiState.value
+        val armed = state.armedGripStretch ?: return
+        val lockedLayers = state.document.layers.filter { it.isLocked }.map { it.name }.toSet()
+        val targetEnt = state.document.entities.firstOrNull { it.id == armed.entityId }
+        if (targetEnt == null || targetEnt.layerName in lockedLayers) {
+            _uiState.update { it.copy(armedGripStretch = null, gripQuickMenuTarget = null, commandPrompt = "Layer locked — cannot stretch") }
+            return
+        }
+        pushUndoSnapshot(state.document, "Grip Stretch")
+        val updated = state.document.entities.map { e ->
+            if (e.id == armed.entityId) GeometryOperations.moveGrip(e, armed.gripIndex, targetPoint) else e
+        }
+        val synced = GeometryOperations.updateAssociativeDimensions(updated)
+        _uiState.update {
+            it.copy(
+                armedGripStretch = null,
+                gripQuickMenuTarget = null,
+                showDynamicInputEditor = false,
+                lockedSnap = null,
+                snapCycleIndex = 0,
+                cursorWorld = targetPoint
+            )
+        }
+        commitDocChange(state.document.copy(entities = synced, isDirty = true), "Stretched grip to (${String.format(java.util.Locale.US, "%.1f, %.1f", targetPoint.x, targetPoint.y)})")
+    }
+
     fun onCanvasTap(screenPos: Offset) {
         val state = _uiState.value
         val raw = state.viewport.screenToWorld(screenPos)
@@ -446,7 +541,27 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
             isTouchInput = true
         )
 
+        if (state.armedGripStretch != null) {
+            val snap = state.lockedSnap ?: computeTouchSnapResolution(raw, state, isTouchInput = true).snap
+            commitArmedGripStretch(snap.point)
+            return
+        }
+
         if (state.activeTool is ActiveTool.Select || state.activeTool is ActiveTool.RectSelect) {
+            val hitGrip = findHitGrip(raw, state)
+            if (hitGrip != null) {
+                _uiState.update {
+                    it.copy(
+                        gripQuickMenuTarget = hitGrip,
+                        showCanvasContextMenu = false,
+                        showDynamicInputEditor = false,
+                        cursorWorld = hitGrip.worldPos,
+                        commandPrompt = "Grip selected [${hitGrip.entityLayer}] — Choose Stretch, Move, Copy, Rotate, Scale or Erase"
+                    )
+                }
+                return
+            }
+
             val visibleLayers = state.document.layers.filter { it.isOn && !it.isFrozen }.map { it.name }.toSet()
             val hit = GeometryEngine.hitTest(raw, state.document.entities, tol, state.document.blocks, visibleLayers, state.spatialIndex)
             val updated = state.document.entities.map { entity ->
@@ -461,6 +576,8 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                     cursorWorld = raw,
                     lockedSnap = null,
                     snapCycleIndex = 0,
+                    gripQuickMenuTarget = null,
+                    showDynamicInputEditor = false,
                     commandPrompt = if (hit != null) "Selected $selCount object(s) [${hit.layerName}]" else "Tap entity to select or drag Window/Crossing box"
                 )
             }
@@ -571,6 +688,21 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun onSingleFingerDragStart(screenPos: Offset) {
         val state = _uiState.value
         val raw = state.viewport.screenToWorld(screenPos)
+        if (state.gripQuickMenuTarget != null) {
+            _uiState.update { it.copy(gripQuickMenuTarget = null) }
+        }
+        val armed = state.armedGripStretch
+        if (armed != null) {
+            pendingGripDragStartDoc = state.document
+            _uiState.update {
+                it.copy(
+                    armedGripStretch = null,
+                    session = it.session.copy(draggingGrip = armed.entityId to armed.gripIndex),
+                    cursorWorld = armed.worldPos
+                )
+            }
+            return
+        }
         if (state.activeTool is ActiveTool.Select) {
             val gripTol = SnapEngine.computeTouchSnapToleranceWorld(
                 snapAperturePx = 24f,
@@ -766,6 +898,9 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 snapCandidates = emptyList(),
                 snapCycleIndex = 0,
                 isTouchSnapSliding = false,
+                gripQuickMenuTarget = null,
+                armedGripStretch = null,
+                showDynamicInputEditor = false,
                 lastCommandInput = remembered ?: it.lastCommandInput,
                 commandPrompt = "${tool.displayName}: Tap or slide finger to snap"
             )
@@ -1123,6 +1258,137 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         _uiState.update { it.copy(showCanvasContextMenu = false) }
     }
 
+    fun dismissGripQuickMenu() {
+        _uiState.update { it.copy(gripQuickMenuTarget = null) }
+    }
+
+    fun startArmedGripStretch(entityId: String, gripIndex: Int) {
+        val state = _uiState.value
+        val ent = state.document.entities.firstOrNull { it.id == entityId } ?: return
+        val gPos = GeometryOperations.gripsOf(ent).getOrNull(gripIndex) ?: return
+        val target = GripQuickMenuTarget(entityId, gripIndex, gPos, ent.layerName)
+        _uiState.update {
+            it.copy(
+                gripQuickMenuTarget = null,
+                armedGripStretch = target,
+                cursorWorld = gPos,
+                commandPrompt = "GRIP STRETCH: Tap target point, slide finger to snap, or tap Dynamic Input"
+            )
+        }
+    }
+
+    fun triggerGripQuickModify(tool: ModifyTool, anchorPos: Vec2, targetEntityId: String) {
+        val state = _uiState.value
+        val doc = state.document
+        val ensuredEntities = if (doc.entities.any { it.id == targetEntityId && it.isSelected }) {
+            doc.entities
+        } else {
+            doc.entities.map { it.copyCommon(isSelected = it.id == targetEntityId) }
+        }
+        val ensuredDoc = doc.copy(entities = ensuredEntities)
+        if (tool == ModifyTool.ERASE || tool == ModifyTool.DELETE) {
+            val lockedLayers = ensuredDoc.layers.filter { it.isLocked }.map { it.name }.toSet()
+            val toErase = ensuredDoc.entities.filter { it.isSelected && it.layerName !in lockedLayers }
+            if (toErase.isEmpty()) {
+                _uiState.update { it.copy(gripQuickMenuTarget = null, commandPrompt = "Layer locked — cannot erase") }
+                return
+            }
+            pushUndoSnapshot(doc, "Erase ${toErase.size} object(s)")
+            val eraseIds = toErase.map { it.id }.toSet()
+            val remaining = ensuredDoc.entities.filterNot { it.id in eraseIds }
+            _uiState.update {
+                it.copy(
+                    gripQuickMenuTarget = null,
+                    armedGripStretch = null,
+                    activeTool = ActiveTool.Select,
+                    session = ToolSession()
+                )
+            }
+            commitDocChange(ensuredDoc.copy(entities = remaining, isDirty = true), "Erased ${eraseIds.size} object(s)")
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                document = ensuredDoc,
+                activeTool = ActiveTool.Modify(tool),
+                session = ToolSession(collectedPoints = listOf(anchorPos)),
+                gripQuickMenuTarget = null,
+                armedGripStretch = null,
+                showDynamicInputEditor = false,
+                lockedSnap = null,
+                cursorWorld = anchorPos,
+                commandPrompt = "${tool.commandName}: Base anchored at grip — Tap destination or tap Dynamic Input"
+            )
+        }
+        scheduleSpatialIndexRebuild(ensuredDoc)
+    }
+
+    fun openDynamicInputEditor() {
+        _uiState.update {
+            it.copy(
+                showDynamicInputEditor = true,
+                gripQuickMenuTarget = null
+            )
+        }
+    }
+
+    fun dismissDynamicInputEditor() {
+        _uiState.update { it.copy(showDynamicInputEditor = false) }
+    }
+
+    fun submitDynamicInput(
+        distance: Double? = null,
+        angleDeg: Double? = null,
+        dx: Double? = null,
+        dy: Double? = null
+    ) {
+        val state = _uiState.value
+        _uiState.update { it.copy(showDynamicInputEditor = false) }
+
+        val anchor = state.activeDynamicAnchor ?: state.cursorWorld ?: Vec2.ZERO
+        val cur = state.lockedSnap?.point ?: state.snapResult?.point ?: state.cursorWorld ?: anchor
+
+        if (state.armedGripStretch != null) {
+            val targetPt = if (dx != null || dy != null) {
+                anchor + Vec2(dx ?: 0.0, dy ?: 0.0)
+            } else {
+                val dist = distance ?: anchor.distanceTo(cur)
+                val ang = angleDeg ?: (cur - anchor).angleDeg()
+                Vec2.fromPolar(anchor, dist, ang)
+            }
+            commitArmedGripStretch(targetPt)
+            return
+        }
+
+        if (state.activeTool is ActiveTool.Modify && state.activeTool.tool == ModifyTool.ROTATE &&
+            state.session.collectedPoints.size == 1 && angleDeg != null && dx == null && dy == null
+        ) {
+            val pivot = state.session.collectedPoints[0]
+            val targetPt = Vec2.fromPolar(pivot, 25.0, angleDeg)
+            commitSnappedToolPoint(SnapResult(targetPt), state)
+            return
+        }
+
+        if (state.activeTool is ActiveTool.Modify && state.activeTool.tool == ModifyTool.SCALE &&
+            state.session.collectedPoints.size == 1 && distance != null && distance > 0.0 && dx == null && dy == null
+        ) {
+            val base = state.session.collectedPoints[0]
+            val targetPt = base + Vec2(distance * 25.0, 0.0)
+            commitSnappedToolPoint(SnapResult(targetPt), state)
+            return
+        }
+
+        val targetPt = if (dx != null || dy != null) {
+            anchor + Vec2(dx ?: 0.0, dy ?: 0.0)
+        } else {
+            val dist = (distance ?: anchor.distanceTo(cur)).coerceAtLeast(1e-4)
+            val ang = angleDeg ?: (cur - anchor).angleDeg()
+            Vec2.fromPolar(anchor, dist, ang)
+        }
+        commitSnappedToolPoint(SnapResult(targetPt), state)
+    }
+
     fun handleDoubleTap() {
         when (_uiState.value.customization.touchGestures.doubleTapAction) {
             TouchDoubleTapAction.ZOOM_EXTENTS -> zoomExtents()
@@ -1137,13 +1403,40 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun handleLongPress() {
-        when (_uiState.value.customization.touchGestures.longPressAction) {
+    fun handleLongPress(screenPos: Offset? = null) {
+        val state = _uiState.value
+        if (screenPos != null && state.activeTool is ActiveTool.Select) {
+            val raw = state.viewport.screenToWorld(screenPos)
+            val hitGrip = findHitGrip(raw, state)
+            if (hitGrip != null) {
+                _uiState.update {
+                    it.copy(
+                        gripQuickMenuTarget = hitGrip,
+                        showCanvasContextMenu = false,
+                        showDynamicInputEditor = false,
+                        cursorWorld = hitGrip.worldPos,
+                        commandPrompt = "Grip Quick Menu — Stretch, Move, Copy, Rotate, Scale or Erase"
+                    )
+                }
+                return
+            }
+        }
+        when (state.customization.touchGestures.longPressAction) {
             TouchLongPressAction.CONTEXT_MENU -> _uiState.update { it.copy(showCanvasContextMenu = true) }
             TouchLongPressAction.REPEAT_LAST_CMD -> repeatLastCommand()
             TouchLongPressAction.FINISH_TOOL -> finishActiveTool(closeShape = false)
             TouchLongPressAction.CANCEL_TOOL -> {
-                _uiState.update { it.copy(activeTool = ActiveTool.Select, session = ToolSession(), rectSelectionDrag = null, commandPrompt = "Cancelled") }
+                _uiState.update {
+                    it.copy(
+                        activeTool = ActiveTool.Select,
+                        session = ToolSession(),
+                        rectSelectionDrag = null,
+                        gripQuickMenuTarget = null,
+                        armedGripStretch = null,
+                        showDynamicInputEditor = false,
+                        commandPrompt = "Cancelled"
+                    )
+                }
             }
             TouchLongPressAction.ZOOM_EXTENTS -> zoomExtents()
             TouchLongPressAction.NONE -> Unit

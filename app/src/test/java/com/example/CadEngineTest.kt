@@ -7,6 +7,7 @@ import com.example.cad.engine.ActiveTool
 import com.example.cad.engine.CadWorkspaceViewModel
 import com.example.cad.engine.CommandProcessor
 import com.example.cad.engine.DrawTool
+import com.example.cad.engine.ModifyTool
 import com.example.cad.engine.ParsedCliInput
 import com.example.cad.engine.UndoRedoManager
 import com.example.cad.geometry.CadSpatialIndex
@@ -18,11 +19,13 @@ import com.example.cad.io.CadExportEngine
 import com.example.cad.io.DwgBinaryDecoder
 import com.example.cad.io.DwgEngine
 import com.example.cad.io.DwgOperationResult
+import com.example.cad.io.DwgReedSolomon
 import com.example.cad.io.DwgSdkBridge
 import com.example.cad.io.DxfParser
 import com.example.cad.io.DxfWriter
 import com.example.cad.io.SampleDrawings
 import com.example.cad.model.Bounds2D
+import com.example.cad.model.CadBlockDefinition
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
@@ -1147,8 +1150,9 @@ class CadEngineTest {
         assertTrue(loaded.entities.any { it is CadSpline && it.controlPoints.size == 3 })
         assertTrue(loaded.entities.any { it is CadText && it.text == "ROOM 101" })
         assertTrue(loaded.entities.any { it is CadDimension && kotlin.math.abs(it.p2.x - 120.0) < 1e-2 && it.textOverride == "120.0" })
-        // LWPolyline + closed hatch boundary + 2 multiline offset edges
-        assertTrue(loaded.entities.filterIsInstance<CadPolyline>().size >= 2)
+        assertTrue(loaded.entities.any { it is CadPolyline && it.isClosed && it.points.size == 3 })
+        assertTrue(loaded.entities.any { it is CadHatch && it.boundary.size == 4 })
+        assertTrue(loaded.entities.any { it is CadMultiline && kotlin.math.abs(it.width - 6.0) < 1e-4 })
     }
 
     @Test
@@ -1347,6 +1351,335 @@ class CadEngineTest {
             out[0x80 + i] = (plainHdr[i].toInt() xor (seed ushr 16)).toByte()
         }
         return out
+    }
+
+    @Test
+    fun `dwg binary round trip preserves blocks units mtext native hatch multiline and all dimension types`() {
+        val doorBlock = CadBlockDefinition(
+            name = "DOOR_SWING",
+            basePoint = Vec2(0.0, 0.0),
+            entities = listOf(
+                CadLine(start = Vec2(0.0, 0.0), end = Vec2(0.0, 90.0)),
+                CadArc(center = Vec2(0.0, 0.0), radius = 90.0, startAngleDeg = 0.0, endAngleDeg = 90.0)
+            )
+        )
+        val doc = CadDocument(
+            name = "ParityRoundTrip",
+            units = CadUnits.INCHES,
+            blocks = mapOf("DOOR_SWING" to doorBlock),
+            entities = listOf(
+                CadText(position = Vec2(10.0, 10.0), text = "Line 1\nLine 2", height = 4.0, isMultiline = true),
+                CadHatch(
+                    patternName = "ANSI31",
+                    solidFill = false,
+                    scale = 1.5,
+                    angleDeg = 45.0,
+                    boundary = listOf(Vec2(0.0, 0.0), Vec2(30.0, 0.0), Vec2(30.0, 20.0), Vec2(0.0, 20.0))
+                ),
+                CadMultiline(
+                    points = listOf(Vec2(0.0, 50.0), Vec2(40.0, 50.0), Vec2(40.0, 80.0)),
+                    width = 12.0,
+                    isClosed = false
+                ),
+                CadBlockReference(
+                    blockName = "DOOR_SWING",
+                    insertionPoint = Vec2(100.0, 20.0),
+                    scaleX = 1.2,
+                    scaleY = 1.2,
+                    rotationDeg = 90.0
+                ),
+                CadDimension(
+                    dimType = DimensionType.ALIGNED,
+                    p1 = Vec2(0.0, 0.0),
+                    p2 = Vec2(30.0, 40.0),
+                    dimLinePoint = Vec2(10.0, 50.0),
+                    textOverride = "50.0"
+                ),
+                CadDimension(
+                    dimType = DimensionType.ANGULAR,
+                    p1 = Vec2(10.0, 0.0),
+                    p2 = Vec2(0.0, 10.0),
+                    p3 = Vec2(0.0, 0.0),
+                    dimLinePoint = Vec2(8.0, 8.0),
+                    textOverride = "90°"
+                ),
+                CadDimension(
+                    dimType = DimensionType.DIAMETER,
+                    p1 = Vec2(50.0, 50.0),
+                    p2 = Vec2(70.0, 50.0),
+                    dimLinePoint = Vec2(60.0, 50.0)
+                ),
+                CadDimension(
+                    dimType = DimensionType.RADIUS,
+                    p1 = Vec2(80.0, 80.0),
+                    p2 = Vec2(95.0, 80.0),
+                    dimLinePoint = Vec2(80.0, 80.0)
+                ),
+                CadDimension(
+                    dimType = DimensionType.ORDINATE,
+                    p1 = Vec2(25.0, 35.0),
+                    p2 = Vec2(25.0, 55.0),
+                    dimLinePoint = Vec2(25.0, 55.0)
+                )
+            )
+        )
+
+        val out = ByteArrayOutputStream()
+        assertTrue(DwgEngine.writeDwg(doc, out))
+        val res = DwgEngine.readDwg(ByteArrayInputStream(out.toByteArray()), "ParityRoundTrip")
+        assertTrue("Expected Success but got $res", res is DwgOperationResult.Success)
+        val loaded = (res as DwgOperationResult.Success).document
+
+        assertEquals(CadUnits.INCHES, loaded.units)
+        val loadedBlock = loaded.blocks["DOOR_SWING"]
+        assertNotNull("Block DOOR_SWING should be decoded", loadedBlock)
+        assertEquals(2, loadedBlock!!.entities.size)
+
+        val insert = loaded.entities.filterIsInstance<CadBlockReference>().firstOrNull()
+        assertNotNull(insert)
+        assertEquals("DOOR_SWING", insert!!.blockName)
+        assertEquals(1.2, insert.scaleX, 1e-4)
+        assertEquals(90.0, insert.rotationDeg, 1e-2)
+
+        val mtext = loaded.entities.filterIsInstance<CadText>().firstOrNull()
+        assertNotNull(mtext)
+        assertTrue(mtext!!.isMultiline)
+        assertEquals("Line 1\nLine 2", mtext.text)
+
+        val hatch = loaded.entities.filterIsInstance<CadHatch>().firstOrNull()
+        assertNotNull(hatch)
+        assertEquals("ANSI31", hatch!!.patternName)
+        assertFalse(hatch.solidFill)
+        assertEquals(1.5, hatch.scale, 1e-3)
+        assertEquals(45.0, hatch.angleDeg, 1e-2)
+
+        val mline = loaded.entities.filterIsInstance<CadMultiline>().firstOrNull()
+        assertNotNull(mline)
+        assertEquals(12.0, mline!!.width, 1e-3)
+        assertEquals(3, mline.points.size)
+
+        val dims = loaded.entities.filterIsInstance<CadDimension>()
+        assertTrue(dims.any { it.dimType == DimensionType.ALIGNED && it.textOverride == "50.0" })
+        assertTrue(dims.any { it.dimType == DimensionType.ANGULAR && it.p3 != null })
+        assertTrue(dims.any { it.dimType == DimensionType.DIAMETER })
+        assertTrue(dims.any { it.dimType == DimensionType.RADIUS })
+        assertTrue(dims.any { it.dimType == DimensionType.ORDINATE })
+    }
+
+    @Test
+    fun `reed solomon rs255_239 corrects up to 8 symbol errors per interleaved codeword`() {
+        val original = ByteArray(500) { i -> ((i * 37 + 13) and 0xFF).toByte() }
+        val blocks = 3
+        val encoded = DwgReedSolomon.encodeInterleaved(original, blocks)
+        assertEquals(blocks * 255, encoded.size)
+
+        // Inject 8 arbitrary symbol corruptions into each of the 3 interleaved codewords
+        val corrupted = encoded.copyOf()
+        for (b in 0 until blocks) {
+            for (errIdx in 0 until 8) {
+                val symIdx = errIdx * 29 + 5
+                val pos = symIdx * blocks + b
+                corrupted[pos] = (corrupted[pos].toInt() xor (0x5A + errIdx)).toByte()
+            }
+        }
+
+        val recovered = DwgReedSolomon.decodeInterleaved(corrupted, 0, blocks, original.size)
+        assertTrue("Expected RS(255,239) to recover corrupted payload", recovered.contentEquals(original))
+    }
+
+    @Test
+    fun `dwg binary decoder unpacks R2007 AC1021 reed solomon header pages and objects`() {
+        val dwg2007 = buildSyntheticR2007DwgBytes()
+        val res = DwgEngine.readDwg(ByteArrayInputStream(dwg2007), "R2007Plan")
+        assertTrue("Expected R2007 Success but got $res", res is DwgOperationResult.Success)
+        val doc = (res as DwgOperationResult.Success).document
+        assertEquals(CadSourceFormat.DWG, doc.sourceFormat)
+        val line = doc.entities.filterIsInstance<CadLine>().firstOrNull()
+        assertNotNull(line)
+        assertEquals(15.0, line!!.start.x, 1e-4)
+        assertEquals(95.0, line.end.x, 1e-4)
+    }
+
+    private fun buildSyntheticR2007DwgBytes(): ByteArray {
+        val rawBody = DwgTestBitWriter().let { w ->
+            w.writeBS(19) // LINE
+            // R2007 dataEndBit/bitSize placeholder (computed after data section)
+            val data = DwgTestBitWriter()
+            data.writeBS(0) // eed
+            data.writeBit(0) // graphicPresent
+            data.writeBB(2) // entMode
+            data.writeBL(0) // numReactors
+            data.writeBit(1) // xdicMissing
+            data.writeBit(1) // nolinks
+            // R2007 CMC
+            data.writeBS(3) // green
+            data.writeBL(0)
+            data.writeRawByte(0)
+            data.writeBD(1.0) // ltypeScale
+            data.writeBB(0); data.writeBB(0)
+            data.writeBB(0); data.writeRawByte(0); data.writeBit(0); data.writeBit(0); data.writeBit(0)
+            data.writeBS(0); data.writeRawByte(0)
+            // LINE geometry
+            data.writeBit(1) // zIsZero = 1
+            data.writeRawDoubleLE(15.0)
+            data.writeBB(3); data.writeRawDoubleLE(95.0)
+            data.writeRawDoubleLE(20.0)
+            data.writeBB(3); data.writeRawDoubleLE(60.0)
+            data.writeBit(0) // no string stream
+
+            val typeHdrBits = DwgTestBitWriter().apply { writeBS(19) }.totalBitsWritten
+            val handleStartBit = typeHdrBits + 32L + data.totalBitsWritten
+
+            w.writeRawIntLE(handleStartBit.toInt())
+            // Rewrite identical entity payload (R2007+ has no entity handle in data stream)
+            w.writeBS(0); w.writeBit(0); w.writeBB(2); w.writeBL(0); w.writeBit(1); w.writeBit(1)
+            w.writeBS(3); w.writeBL(0); w.writeRawByte(0)
+            w.writeBD(1.0); w.writeBB(0); w.writeBB(0)
+            w.writeBB(0); w.writeRawByte(0); w.writeBit(0); w.writeBit(0); w.writeBit(0)
+            w.writeBS(0); w.writeRawByte(0)
+            w.writeBit(1); w.writeRawDoubleLE(15.0); w.writeBB(3); w.writeRawDoubleLE(95.0)
+            w.writeRawDoubleLE(20.0); w.writeBB(3); w.writeRawDoubleLE(60.0)
+            w.writeBit(0)
+            w.writeHandle(0, 0L)
+            w.toByteArray()
+        }
+        val frame = DwgTestBitWriter()
+        frame.writeMS(rawBody.size)
+        val objStream = frame.toByteArray() + rawBody
+        val handlesSection = encodeHandlesSection(listOf(2L to 0L))
+
+        fun encodePage(raw: ByteArray): ByteArray {
+            val blocks = ((raw.size + 238) / 239).coerceAtLeast(1)
+            return DwgReedSolomon.encodeInterleaved(raw, blocks)
+        }
+
+        // Pages laid out sequentially from 0x480:
+        // page 1 = AcDb:Handles, page 2 = AcDb:AcDbObjects, page 3 = SectionMap, finally PagesMap
+        val p1Bytes = encodePage(handlesSection)
+        val p2Bytes = encodePage(objStream)
+
+        fun utf16SectionName(name: String): ByteArray = name.toByteArray(Charsets.UTF_16LE)
+        val handlesName = utf16SectionName("AcDb:Handles")
+        val objectsName = utf16SectionName("AcDb:AcDbObjects")
+        val secMapBuf = ByteBuffer.allocate(64 + handlesName.size + 56 + 64 + objectsName.size + 56)
+            .order(ByteOrder.LITTLE_ENDIAN)
+
+        // Section 1: AcDb:Handles
+        secMapBuf.putLong(handlesSection.size.toLong())
+        secMapBuf.putLong(0x7400L)
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(handlesName.size.toLong())
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(1L) // numPages
+        secMapBuf.put(handlesName)
+        secMapBuf.putLong(0L) // startOffset
+        secMapBuf.putLong(handlesSection.size.toLong())
+        secMapBuf.putLong(1L) // pageId
+        secMapBuf.putLong(handlesSection.size.toLong()) // uncompSize
+        secMapBuf.putLong(0L) // compSize = 0 (uncompressed)
+        secMapBuf.putLong(0L); secMapBuf.putLong(0L)
+
+        // Section 2: AcDb:AcDbObjects
+        secMapBuf.putLong(objStream.size.toLong())
+        secMapBuf.putLong(0x7400L)
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(objectsName.size.toLong())
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(1L)
+        secMapBuf.put(objectsName)
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(objStream.size.toLong())
+        secMapBuf.putLong(2L) // pageId
+        secMapBuf.putLong(objStream.size.toLong())
+        secMapBuf.putLong(0L)
+        secMapBuf.putLong(0L); secMapBuf.putLong(0L)
+
+        val secMapRaw = secMapBuf.array()
+        val p3Bytes = encodePage(secMapRaw)
+
+        val pagesMapRaw = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putLong(p1Bytes.size.toLong()); putLong(1L)
+            putLong(p2Bytes.size.toLong()); putLong(2L)
+            putLong(p3Bytes.size.toLong()); putLong(3L)
+        }.array()
+        val pagesMapEncoded = encodePage(pagesMapRaw)
+        val pagesMapOffset = 0x480L + p1Bytes.size + p2Bytes.size + p3Bytes.size
+
+        // Build 3*239 RS header block
+        val hdrPlain = ByteArray(3 * 239)
+        ByteBuffer.wrap(hdrPlain).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putLong(0x18, 1L) // pagesMapFactor
+            putLong(0x38, pagesMapOffset - 0x480L)
+            putLong(0x50, 0L) // pagesMapCompSize = 0 (uncompressed)
+            putLong(0x58, pagesMapRaw.size.toLong())
+            putLong(0xB0, 0L) // sectionsMapCompSize = 0
+            putLong(0xC0, 3L) // sectionsMapId = 3
+            putLong(0xC8, secMapRaw.size.toLong())
+            putLong(0xD8, 1L) // sectionsMapFactor
+        }
+        val hdrRs = DwgReedSolomon.encodeInterleaved(hdrPlain, 3)
+
+        val totalLen = (pagesMapOffset + pagesMapEncoded.size).toInt() + 64
+        val out = ByteArray(totalLen)
+        "AC1021".toByteArray().copyInto(out, 0)
+        hdrRs.copyInto(out, 0x80)
+        var cursor = 0x480
+        p1Bytes.copyInto(out, cursor); cursor += p1Bytes.size
+        p2Bytes.copyInto(out, cursor); cursor += p2Bytes.size
+        p3Bytes.copyInto(out, cursor); cursor += p3Bytes.size
+        pagesMapEncoded.copyInto(out, pagesMapOffset.toInt())
+        return out
+    }
+
+    @Test
+    fun `viewmodel grip quick menu and dynamic input polar and delta commit geometry accurately`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = CadWorkspaceViewModel(app)
+        vm.loadNewDocumentWithParams("TouchDraftingTest", "QA", CadUnits.MILLIMETERS)
+
+        // 1. Dynamic Input in Polar mode finishes a LINE accurately
+        vm.selectTool(ActiveTool.Draw(DrawTool.LINE))
+        vm.submitDynamicInput(dx = 10.0, dy = 20.0) // anchor / first point at (10, 20)
+        assertNotNull(vm.uiState.value.activeDynamicAnchor)
+        vm.submitDynamicInput(distance = 50.0, angleDeg = 0.0)
+        vm.finishActiveTool()
+
+        val line = vm.uiState.value.document.entities.filterIsInstance<CadLine>().firstOrNull()
+        assertNotNull(line)
+        assertEquals(10.0, line!!.start.x, 1e-4)
+        assertEquals(60.0, line.end.x, 1e-4)
+        assertEquals(20.0, line.end.y, 1e-4)
+
+        // 2. Armed Grip Stretch via Dynamic Input Delta moves line endpoint (grip 2)
+        vm.startArmedGripStretch(line.id, gripIndex = 2)
+        assertNotNull(vm.uiState.value.armedGripStretch)
+        vm.submitDynamicInput(dx = 0.0, dy = 30.0)
+        assertNull(vm.uiState.value.armedGripStretch)
+        val stretched = vm.uiState.value.document.entities.filterIsInstance<CadLine>().first()
+        assertEquals(60.0, stretched.end.x, 1e-4)
+        assertEquals(50.0, stretched.end.y, 1e-4)
+
+        // 3. Pre-anchored Grip Quick Copy duplicates entity cleanly
+        vm.triggerGripQuickModify(ModifyTool.COPY, Vec2(10.0, 20.0), stretched.id)
+        vm.submitDynamicInput(dx = 0.0, dy = 100.0)
+        assertEquals(2, vm.uiState.value.document.entities.filterIsInstance<CadLine>().size)
+
+        // 4. Pre-anchored Grip Quick Rotate rotates entity by exact angle
+        val rotateTarget = vm.uiState.value.document.entities.filterIsInstance<CadLine>().first()
+        vm.triggerGripQuickModify(ModifyTool.ROTATE, rotateTarget.start, rotateTarget.id)
+        vm.submitDynamicInput(angleDeg = 90.0)
+        val rotated = vm.uiState.value.document.entities.filterIsInstance<CadLine>().first { it.id == rotateTarget.id }
+        // (10,20)->(60,50) delta=(50,30) rotated +90 deg -> delta=(-30, 50) -> end=(-20, 70)
+        assertEquals(-20.0, rotated.end.x, 1e-3)
+        assertEquals(70.0, rotated.end.y, 1e-3)
+
+        // 5. Grip Quick Erase deletes selected entity cleanly
+        vm.triggerGripQuickModify(ModifyTool.ERASE, rotated.start, rotated.id)
+        assertEquals(1, vm.uiState.value.document.entities.filterIsInstance<CadLine>().size)
     }
 }
 

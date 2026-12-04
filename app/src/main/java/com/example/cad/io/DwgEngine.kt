@@ -28,12 +28,22 @@ object DefaultDwgSdkBridge : DwgSdkBridge {
     override val sdkName: String = "LibreDWG / ODA Drawings SDK JNI Adapter"
 
     private val nativeAvailable: Boolean by lazy {
-        try {
-            System.loadLibrary("libredwg_jni")
-            true
-        } catch (_: UnsatisfiedLinkError) {
-            false
+        val explicitPath = System.getProperty("mobilecad.libredwg.path")?.trim().orEmpty()
+        if (explicitPath.isNotEmpty()) {
+            try {
+                System.load(explicitPath)
+                return@lazy true
+            } catch (_: Throwable) {
+            }
         }
+        for (libName in listOf("redwg_jni", "libredwg_jni")) {
+            try {
+                System.loadLibrary(libName)
+                return@lazy true
+            } catch (_: UnsatisfiedLinkError) {
+            }
+        }
+        false
     }
 
     override fun isNativeLibraryLoaded(): Boolean = nativeAvailable

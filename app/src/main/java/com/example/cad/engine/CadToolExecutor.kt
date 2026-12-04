@@ -188,6 +188,27 @@ object CadToolExecutor {
                     PreviewGeometry(entities = ghosts + CadLine(layerName = "CONSTRUCTION", start = pts[0], end = cur))
                 } else PreviewGeometry()
 
+                ModifyTool.ROTATE -> if (pts.size == 1) {
+                    val ang = (cur - pts[0]).angleDeg()
+                    val ghosts = doc.entities.filter { it.isSelected }.map { GeometryOperations.rotate(it, pts[0], ang, newId = true) }
+                    PreviewGeometry(
+                        entities = ghosts + CadLine(layerName = "CONSTRUCTION", start = pts[0], end = cur),
+                        measurementText = String.format(Locale.US, "∠ %.1f°", ang),
+                        measurementAnchor = cur
+                    )
+                } else PreviewGeometry()
+
+                ModifyTool.SCALE -> if (pts.size == 1) {
+                    val dist = pts[0].distanceTo(cur)
+                    val factor = (dist / 25.0).coerceIn(0.05, 50.0)
+                    val ghosts = doc.entities.filter { it.isSelected }.map { GeometryOperations.scale(it, pts[0], factor, newId = true) }
+                    PreviewGeometry(
+                        entities = ghosts + CadLine(layerName = "CONSTRUCTION", start = pts[0], end = cur),
+                        measurementText = String.format(Locale.US, "Scale %.2fx", factor),
+                        measurementAnchor = cur
+                    )
+                } else PreviewGeometry()
+
                 ModifyTool.ALIGN -> when (pts.size) {
                     1 -> PreviewGeometry(entities = listOf(CadLine(layerName = "CONSTRUCTION", start = pts[0], end = cur)))
                     3 -> PreviewGeometry(
@@ -630,26 +651,30 @@ object CadToolExecutor {
             }
             ModifyTool.ROTATE -> {
                 if (selected.isEmpty()) return ToolStepOutcome(nextSession = session, promptMessage = "ROTATE: Select objects first")
+                val pivot = if (pts.size == 1) pts[0] else pt
+                val angleDeg = if (pts.size == 1) (pt - pts[0]).angleDeg() else config.rotateAngleDeg
                 val rotIds = selected.map { it.id }.toSet()
-                val updated = doc.entities.map { if (it.id in rotIds) GeometryOperations.rotate(it, pt, config.rotateAngleDeg) else it }
+                val updated = doc.entities.map { if (it.id in rotIds) GeometryOperations.rotate(it, pivot, angleDeg) else it }
                 val synced = GeometryOperations.updateAssociativeDimensions(updated)
                 ToolStepOutcome(
                     updatedDocument = doc.copy(entities = synced, isDirty = true),
                     nextSession = ToolSession(),
-                    promptMessage = "Rotated ${selected.size} object(s) by ${fmt(config.rotateAngleDeg)}°",
+                    promptMessage = "Rotated ${selected.size} object(s) by ${fmt(angleDeg)}°",
                     shouldCommitHistory = true,
                     resetToSelect = true
                 )
             }
             ModifyTool.SCALE -> {
                 if (selected.isEmpty()) return ToolStepOutcome(nextSession = session, promptMessage = "SCALE: Select objects first")
+                val basePt = if (pts.size == 1) pts[0] else pt
+                val factor = if (pts.size == 1) (pt.distanceTo(pts[0]) / 25.0).coerceIn(0.05, 50.0) else config.scaleFactor
                 val scaleIds = selected.map { it.id }.toSet()
-                val updated = doc.entities.map { if (it.id in scaleIds) GeometryOperations.scale(it, pt, config.scaleFactor) else it }
+                val updated = doc.entities.map { if (it.id in scaleIds) GeometryOperations.scale(it, basePt, factor) else it }
                 val synced = GeometryOperations.updateAssociativeDimensions(updated)
                 ToolStepOutcome(
                     updatedDocument = doc.copy(entities = synced, isDirty = true),
                     nextSession = ToolSession(),
-                    promptMessage = "Scaled ${selected.size} object(s) by ${fmt(config.scaleFactor)}x",
+                    promptMessage = "Scaled ${selected.size} object(s) by ${fmt(factor)}x",
                     shouldCommitHistory = true,
                     resetToSelect = true
                 )

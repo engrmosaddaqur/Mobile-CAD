@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -74,5 +75,45 @@ class ExampleRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("cad_drawing_canvas").assertIsDisplayed()
         composeRule.onNodeWithText("DWG • 0 entities • Layer: 0").assertIsDisplayed()
+    }
+
+    @Test
+    fun `canvas dynamic input hud opens quick editor and commits exact geometry`() {
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("new_drawing_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodesWithTag("command_line_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Start LINE and anchor first vertex at 0,0 via command line
+        composeRule.onNodeWithTag("command_line_input").performTextReplacement("L")
+        composeRule.onNodeWithTag("command_line_send_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("command_line_input").performTextReplacement("0,0")
+        composeRule.onNodeWithTag("command_line_send_btn").performClick()
+        composeRule.waitForIdle()
+
+        // Tap floating Canvas Dynamic Input HUD to open inline Polar/Delta Quick Editor
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodesWithTag("canvas_dynamic_input_hud").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("canvas_dynamic_input_hud").performClick()
+        composeRule.waitUntil(timeoutMillis = 4000) {
+            composeRule.onAllNodesWithTag("dynamic_input_editor").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("dynamic_input_primary_field").performTextReplacement("120")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dynamic_input_secondary_field").performTextReplacement("0")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dynamic_input_apply_btn").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 6000) {
+            composeRule.onAllNodesWithText("1 entities", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("1 entities", substring = true).assertIsDisplayed()
     }
 }

@@ -485,7 +485,8 @@ fun ComputerModeWorkspace(
                                     onPointerHover = viewModel::onPointerHover,
                                     onTap = viewModel::onCanvasTap,
                                     onDoubleTap = viewModel::handleDoubleTap,
-                                    onLongPress = viewModel::handleLongPress,
+                                    onLongPress = { viewModel.handleLongPress() },
+                                    onLongPressAt = viewModel::handleLongPress,
                                     onTwoFingerTap = viewModel::handleTwoFingerTap,
                                     onThreeFingerTap = viewModel::handleThreeFingerTap,
                                     onSingleDragStart = viewModel::onSingleFingerDragStart,
@@ -504,7 +505,13 @@ fun ComputerModeWorkspace(
                                         val next = if (state.activeTool is ActiveTool.Pan) ActiveTool.Select else ActiveTool.Pan
                                         viewModel.selectTool(next)
                                     },
-                                    onClearMeasurement = viewModel::clearMeasurement
+                                    onClearMeasurement = viewModel::clearMeasurement,
+                                    onDismissGripMenu = viewModel::dismissGripQuickMenu,
+                                    onGripStretch = viewModel::startArmedGripStretch,
+                                    onGripModify = viewModel::triggerGripQuickModify,
+                                    onOpenDynamicInputEditor = viewModel::openDynamicInputEditor,
+                                    onDismissDynamicInputEditor = viewModel::dismissDynamicInputEditor,
+                                    onSubmitDynamicInput = viewModel::submitDynamicInput
                                 )
                             }
 

@@ -9,39 +9,56 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -78,10 +96,12 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.cad.engine.ActiveTool
 import com.example.cad.engine.CadWorkspaceUiState
+import com.example.cad.engine.ModifyTool
 import com.example.cad.geometry.CadFormatter
 import com.example.cad.model.CadDocument
 import com.example.cad.model.CanvasBackgroundTheme
@@ -152,6 +172,7 @@ fun CadCanvasView(
     onTap: (Offset) -> Unit,
     onDoubleTap: () -> Unit,
     onLongPress: () -> Unit = {},
+    onLongPressAt: ((Offset) -> Unit)? = null,
     onTwoFingerTap: () -> Unit = {},
     onThreeFingerTap: () -> Unit = {},
     onSingleDragStart: (Offset) -> Unit,
@@ -168,6 +189,12 @@ fun CadCanvasView(
     onZoomPrevious: () -> Unit = {},
     onTogglePanTool: () -> Unit = {},
     onClearMeasurement: () -> Unit = {},
+    onDismissGripMenu: () -> Unit = {},
+    onGripStretch: (String, Int) -> Unit = { _, _ -> },
+    onGripModify: (ModifyTool, Vec2, String) -> Unit = { _, _, _ -> },
+    onOpenDynamicInputEditor: () -> Unit = {},
+    onDismissDynamicInputEditor: () -> Unit = {},
+    onSubmitDynamicInput: (Double?, Double?, Double?, Double?) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var lastTapTime by remember { mutableLongStateOf(0L) }
@@ -239,6 +266,7 @@ fun CadCanvasView(
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
+    val currentOnLongPressAt by rememberUpdatedState(onLongPressAt)
     val currentOnTwoFingerTap by rememberUpdatedState(onTwoFingerTap)
     val currentOnThreeFingerTap by rememberUpdatedState(onThreeFingerTap)
     val currentOnSingleDragStart by rememberUpdatedState(onSingleDragStart)
@@ -360,7 +388,13 @@ fun CadCanvasView(
                                 delay(430L)
                                 if (!moved && !multiTouchUsed && maxPointers == 1) {
                                     longPressTriggered = true
-                                    currentOnLongPress()
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val cbAt = currentOnLongPressAt
+                                    if (cbAt != null) {
+                                        cbAt(startPos)
+                                    } else {
+                                        currentOnLongPress()
+                                    }
                                 }
                             }
                         } else null
@@ -683,22 +717,39 @@ fun CadCanvasView(
             perfTracker.lastFrameTimeNs = endNs
         }
 
-        // Precision Touch Loupe Magnifier when dragging grips or placing points with touch
+        // Precision 3.2x Touch Loupe Magnifier with live X/Y & OSNAP rim pills
         val dragScreenPos = activeTouchDragPos
         val showLoupe = touchConfig.touchLoupeEnabled && dragScreenPos != null && (
             state.session.draggingGrip != null ||
+                state.armedGripStretch != null ||
                 (state.activeTool !is ActiveTool.Select && state.activeTool !is ActiveTool.Pan && state.activeTool !is ActiveTool.ZoomWindow)
             )
         if (showLoupe && dragScreenPos != null) {
-            val loupeDiameterDp = 118.dp
+            val loupeDiameterDp = 126.dp
             val loupeSizePx = with(density) { loupeDiameterDp.toPx() }
-            val verticalOffsetPx = with(density) { 128.dp.toPx() }
-            val centerX = (dragScreenPos.x - loupeSizePx / 2f).coerceIn(12f, (containerWidthPx - loupeSizePx - 12f).coerceAtLeast(12f))
+            val verticalOffsetPx = with(density) { 130.dp.toPx() }
+            val navGuardRightPx = with(density) { 64.dp.toPx() }
+            val maxCenterX = (containerWidthPx - loupeSizePx - navGuardRightPx).coerceAtLeast(12f)
+            val centerX = (dragScreenPos.x - loupeSizePx / 2f).coerceIn(12f, maxCenterX)
             val preferredY = dragScreenPos.y - verticalOffsetPx - loupeSizePx / 2f
-            val centerY = if (preferredY >= 12f) preferredY else (dragScreenPos.y + verticalOffsetPx * 0.7f).coerceAtMost(containerHeightPx - loupeSizePx - 12f)
+            val minTopSafeY = if (centerX < with(density) { 170.dp.toPx() }) with(density) { 68.dp.toPx() } else 12f
+            val centerY = if (preferredY >= minTopSafeY) {
+                preferredY
+            } else {
+                (dragScreenPos.y + verticalOffsetPx * 0.72f).coerceAtMost(
+                    (containerHeightPx - loupeSizePx - 12f).coerceAtLeast(12f)
+                )
+            }
             val activeSnap = state.lockedSnap ?: state.snapResult
             val focusWorld = activeSnap?.point ?: state.cursorWorld ?: displayViewport.screenToWorld(dragScreenPos)
             val loupeAccent = osnapAccentColor(activeSnap?.osnapType, activeSnap?.isLocked == true)
+            val loupePrecision = state.document.dimensionStyle.decimalPrecision.coerceIn(0, 3)
+            val loupeCoordText = String.format(
+                Locale.US,
+                "%s,%s",
+                CadFormatter.formatLength(focusWorld.x, state.document.units, state.document.unitFormat, loupePrecision, includeUnitSuffix = false),
+                CadFormatter.formatLength(focusWorld.y, state.document.units, state.document.unitFormat, loupePrecision, includeUnitSuffix = false)
+            )
 
             Box(
                 modifier = Modifier
@@ -708,7 +759,7 @@ fun CadCanvasView(
                 Surface(
                     shape = CircleShape,
                     color = Color(canvasTheme.backgroundArgb),
-                    shadowElevation = 8.dp,
+                    shadowElevation = 10.dp,
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(CircleShape)
@@ -718,7 +769,7 @@ fun CadCanvasView(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val loupeVp = displayViewport.copy(
                             centerWorld = focusWorld,
-                            zoom = displayViewport.zoom * 2.8,
+                            zoom = displayViewport.zoom * 3.2,
                             viewWidthPx = size.width,
                             viewHeightPx = size.height
                         )
@@ -731,11 +782,37 @@ fun CadCanvasView(
                             snapResult = activeSnap,
                             preview = state.previewGeometry,
                             spatialIndex = state.spatialIndex,
-                            crosshairSizeRatio = 0.25f,
+                            crosshairSizeRatio = 0.28f,
                             hardwareConfig = hardwareConfig
+                        )
+                        val mid = Offset(size.width / 2f, size.height / 2f)
+                        drawCircle(
+                            color = loupeAccent.copy(alpha = 0.72f),
+                            radius = 9f,
+                            center = mid,
+                            style = Stroke(width = 1.5f)
                         )
                     }
                 }
+                // Top-rim live X/Y readout pill
+                Surface(
+                    color = Color(0xE8101722),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 4.dp)
+                        .border(1.dp, Color(0xFF28374D), RoundedCornerShape(8.dp))
+                ) {
+                    Text(
+                        text = loupeCoordText,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CadCyan,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+                // Bottom-rim OSNAP / Lock status pill
                 val activeType = activeSnap?.osnapType
                 if (activeType != null) {
                     val countSuffix = if (state.snapCandidates.size > 1) " (${state.snapCandidates.size})" else ""
@@ -1083,6 +1160,348 @@ fun CadCanvasView(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Interactive Tappable Dynamic Input HUD & Inline Coordinate Editor
+        val anchor = state.activeDynamicAnchor
+        if (state.snapSettings.dynamicInput && anchor != null) {
+            val curPt = state.lockedSnap?.point ?: state.snapResult?.point ?: state.cursorWorld ?: anchor
+            val liveDist = anchor.distanceTo(curPt)
+            val liveAng = (curPt - anchor).angleDeg()
+            val liveDelta = curPt - anchor
+            val dynBottomOffsetDp = if (state.measurement != null || state.activeTool is ActiveTool.Dimensioning || isFullScreen) 84.dp else 12.dp
+
+            if (state.showDynamicInputEditor) {
+                DynamicInputQuickEditorCard(
+                    initialDist = liveDist,
+                    initialAngleDeg = liveAng,
+                    initialDx = liveDelta.x,
+                    initialDy = liveDelta.y,
+                    unitLabel = state.document.units.shortLabel,
+                    tool = state.activeTool,
+                    isGripStretch = state.armedGripStretch != null,
+                    onSubmit = onSubmitDynamicInput,
+                    onCancel = onDismissDynamicInputEditor,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = dynBottomOffsetDp)
+                )
+            } else {
+                val distStr = CadFormatter.formatLength(
+                    liveDist,
+                    state.document.units,
+                    state.document.unitFormat,
+                    state.document.dimensionStyle.decimalPrecision.coerceIn(0, 2),
+                    includeUnitSuffix = true
+                )
+                Surface(
+                    color = Color(0xEB101824),
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = dynBottomOffsetDp)
+                        .minimumInteractiveComponentSize()
+                        .border(1.dp, CadCyan.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
+                        .clickable { onOpenDynamicInputEditor() }
+                        .testTag("canvas_dynamic_input_hud")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "L: %s  ∠%.1f°", distStr, liveAng),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CadCyan
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Enter exact length and angle",
+                            tint = CadAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating Grip Tap / Long-Press Quick Action Menu
+        val gripMenu = state.gripQuickMenuTarget
+        if (gripMenu != null) {
+            val gripScreen = displayViewport.worldToScreen(gripMenu.worldPos)
+            val estMenuWidthPx = with(density) { 296.dp.toPx() }
+            val estMenuHeightPx = with(density) { 104.dp.toPx() }
+            val menuX = (gripScreen.x - estMenuWidthPx / 2f).coerceIn(8f, (containerWidthPx - estMenuWidthPx - 8f).coerceAtLeast(8f))
+            val aboveY = gripScreen.y - estMenuHeightPx - with(density) { 22.dp.toPx() }
+            val menuY = if (aboveY >= 12f) aboveY else (gripScreen.y + with(density) { 24.dp.toPx() }).coerceAtMost((containerHeightPx - estMenuHeightPx - 12f).coerceAtLeast(12f))
+
+            Surface(
+                color = Color(0xF0121B28),
+                shape = RoundedCornerShape(14.dp),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .offset { IntOffset(menuX.roundToInt(), menuY.roundToInt()) }
+                    .widthIn(max = 310.dp)
+                    .border(1.5.dp, CadAmber.copy(alpha = 0.85f), RoundedCornerShape(14.dp))
+                    .testTag("grip_quick_menu")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "GRIP ACTIONS (${gripMenu.entityLayer})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = CadAmber
+                        )
+                        IconButton(
+                            onClick = onDismissGripMenu,
+                            modifier = Modifier.size(32.dp).testTag("grip_action_close")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close grip menu", tint = Color(0xFF9FB0C7), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GripActionPill("Stretch", Icons.Default.OpenWith, CadCyan, "grip_action_stretch") {
+                            onGripStretch(gripMenu.entityId, gripMenu.gripIndex)
+                        }
+                        GripActionPill("Move", Icons.Default.PanTool, Color(0xFFECF2F8), "grip_action_move") {
+                            onGripModify(ModifyTool.MOVE, gripMenu.worldPos, gripMenu.entityId)
+                        }
+                        GripActionPill("Copy", Icons.Default.ContentCopy, Color(0xFFECF2F8), "grip_action_copy") {
+                            onGripModify(ModifyTool.COPY, gripMenu.worldPos, gripMenu.entityId)
+                        }
+                        GripActionPill("Rotate", Icons.Default.RotateRight, Color(0xFFECF2F8), "grip_action_rotate") {
+                            onGripModify(ModifyTool.ROTATE, gripMenu.worldPos, gripMenu.entityId)
+                        }
+                        GripActionPill("Scale", Icons.Default.ZoomOutMap, Color(0xFFECF2F8), "grip_action_scale") {
+                            onGripModify(ModifyTool.SCALE, gripMenu.worldPos, gripMenu.entityId)
+                        }
+                        GripActionPill("Erase", Icons.Default.Delete, Color(0xFFFF6B6B), "grip_action_erase") {
+                            onGripModify(ModifyTool.ERASE, gripMenu.worldPos, gripMenu.entityId)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GripActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = Color(0xFF1B2738),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .border(1.dp, Color(0xFF334763), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
+        }
+    }
+}
+
+@Composable
+private fun DynamicInputQuickEditorCard(
+    initialDist: Double,
+    initialAngleDeg: Double,
+    initialDx: Double,
+    initialDy: Double,
+    unitLabel: String,
+    tool: ActiveTool,
+    isGripStretch: Boolean,
+    onSubmit: (Double?, Double?, Double?, Double?) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var polarMode by remember { mutableStateOf(true) }
+    var primaryText by remember {
+        mutableStateOf(
+            if (tool is ActiveTool.Modify && tool.tool == ModifyTool.SCALE) "2.0"
+            else String.format(Locale.US, "%.2f", initialDist.coerceAtLeast(0.0))
+        )
+    }
+    var secondaryText by remember {
+        mutableStateOf(String.format(Locale.US, "%.1f", initialAngleDeg))
+    }
+
+    val isRotate = tool is ActiveTool.Modify && tool.tool == ModifyTool.ROTATE && !isGripStretch
+    val isScale = tool is ActiveTool.Modify && tool.tool == ModifyTool.SCALE && !isGripStretch
+
+    Surface(
+        color = Color(0xF5111A26),
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = 12.dp,
+        modifier = modifier
+            .widthIn(max = 380.dp)
+            .border(1.5.dp, CadCyan.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+            .testTag("dynamic_input_editor")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (isGripStretch) "Precision Grip Stretch" else "Dynamic Input — ${tool.displayName}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = CadCyan
+                )
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier.size(36.dp).testTag("dynamic_input_cancel_btn")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close dynamic input", tint = Color(0xFF9FB0C7), modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (!isRotate && !isScale) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = polarMode,
+                        onClick = {
+                            polarMode = true
+                            primaryText = String.format(Locale.US, "%.2f", initialDist)
+                            secondaryText = String.format(Locale.US, "%.1f", initialAngleDeg)
+                        },
+                        label = { Text("Polar (L / ∠)", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("dynamic_input_mode_polar")
+                    )
+                    FilterChip(
+                        selected = !polarMode,
+                        onClick = {
+                            polarMode = false
+                            primaryText = String.format(Locale.US, "%.2f", initialDx)
+                            secondaryText = String.format(Locale.US, "%.2f", initialDy)
+                        },
+                        label = { Text("Delta (ΔX / ΔY)", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("dynamic_input_mode_delta")
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isRotate) {
+                    OutlinedTextField(
+                        value = primaryText,
+                        onValueChange = { primaryText = it },
+                        singleLine = true,
+                        label = {
+                            Text(
+                                when {
+                                    isScale -> "Scale Factor"
+                                    polarMode -> "Length ($unitLabel)"
+                                    else -> "ΔX ($unitLabel)"
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f).testTag("dynamic_input_primary_field")
+                    )
+                }
+                if (!isScale) {
+                    OutlinedTextField(
+                        value = secondaryText,
+                        onValueChange = { secondaryText = it },
+                        singleLine = true,
+                        label = {
+                            Text(
+                                if (polarMode || isRotate) "Angle (°)" else "ΔY ($unitLabel)",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f).testTag("dynamic_input_secondary_field")
+                    )
+                }
+            }
+
+            if (polarMode && !isScale) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("0", "45", "90", "135", "180", "270").forEach { preset ->
+                        Surface(
+                            color = Color(0xFF1D2B3E),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .clickable { secondaryText = preset }
+                                .border(1.dp, Color(0xFF334763), RoundedCornerShape(8.dp))
+                        ) {
+                            Text(
+                                text = "$preset°",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CadAmber,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onCancel) {
+                    Text("Cancel", color = Color(0xFF9FB0C7))
+                }
+                Spacer(Modifier.size(8.dp))
+                Button(
+                    onClick = {
+                        val v1 = primaryText.trim().toDoubleOrNull()
+                        val v2 = secondaryText.trim().toDoubleOrNull()
+                        when {
+                            isRotate -> onSubmit(null, v2, null, null)
+                            isScale -> onSubmit(v1, null, null, null)
+                            polarMode -> onSubmit(v1, v2, null, null)
+                            else -> onSubmit(null, null, v1, v2)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CadCyan, contentColor = Color(0xFF0A121D)),
+                    modifier = Modifier.testTag("dynamic_input_apply_btn")
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text("Apply", fontWeight = FontWeight.Bold)
                 }
             }
         }

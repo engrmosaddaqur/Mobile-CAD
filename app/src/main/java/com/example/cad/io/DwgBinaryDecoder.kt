@@ -358,6 +358,7 @@ object DwgBinaryDecoder {
 
     private data class DecodedStreams(
         val version: DwgVersion,
+        val headerBytes: ByteArray = ByteArray(0),
         val classesBytes: ByteArray,
         val handlesBytes: ByteArray,
         val objectsBytes: ByteArray,
@@ -378,6 +379,7 @@ object DwgBinaryDecoder {
         val handle: Long,
         val typeCode: Int,
         val layerHandle: Long?,
+        val ownerBlockName: String? = null,
         val entity: CadEntity?,
         val warningType: String? = null
     )
@@ -403,19 +405,11 @@ object DwgBinaryDecoder {
                 diagnosticMessage = "Unrecognized binary DWG signature '$header6'."
             )
 
-        if (version == DwgVersion.R2007) {
-            return DwgOperationResult.UnsupportedBinaryDwg(
-                detectedVersion = version.label,
-                diagnosticMessage = "Detected ${version.label} (AC1021), which uses Reed-Solomon interleaved compression. " +
-                    "Resave as AutoCAD 2000/2004/2010–2025 DWG (AC1015/AC1018/AC1024/AC1032) or DXF, or bundle native LibreDWG."
-            )
-        }
-
         val streams = try {
-            if (!version.isR2004Plus) {
-                extractR13ToR2000Streams(bytes, version)
-            } else {
-                extractR2004PlusStreams(bytes, version)
+            when {
+                version == DwgVersion.R2007 -> extractR2007StreamsCompat(bytes)
+                !version.isR2004Plus -> extractR13ToR2000Streams(bytes, version)
+                else -> extractR2004PlusStreams(bytes, version)
             }
         } catch (e: Throwable) {
             return DwgOperationResult.UnsupportedBinaryDwg(
@@ -424,9 +418,14 @@ object DwgBinaryDecoder {
             )
         } ?: return DwgOperationResult.UnsupportedBinaryDwg(
             detectedVersion = version.label,
-            diagnosticMessage = "Missing required object/handle sections in ${version.label}."
+            diagnosticMessage = if (version == DwgVersion.R2007) {
+                "Could not decode ${version.label} (AC1021) Reed-Solomon pages or section map."
+            } else {
+                "Missing required object/handle sections in ${version.label}."
+            }
         )
 
+        val decodedUnits = parseHeaderUnits(streams.headerBytes)
         val classMap = parseClassesSection(streams.classesBytes, version)
         val handleOffsets = parseHandlesSection(streams.handlesBytes)
         if (handleOffsets.isEmpty()) {
@@ -440,7 +439,7 @@ object DwgBinaryDecoder {
         val strReader = DwgBitReader(streams.objectsBytes)
         val totalSize = streams.objectsBytes.size
 
-        // PASS 1: Decode LAYER (51) & BLOCK_HEADER (49) records first so entity layer handles resolve regardless of file order
+        // PASS 1: Decode LAYER (51) & BLOCK_HEADER (49) records first so entity layer/block handles resolve regardless of file order
         val layersByHandle = mutableMapOf<Long, CadLayer>()
         val blockHeaders = mutableMapOf<Long, String>()
 
@@ -457,14 +456,27 @@ object DwgBinaryDecoder {
             }
         }
 
-        // PASS 2: Decode geometric entities
+        // PASS 2: Decode geometric entities & block definitions (BLOCK 4 ... ENDBLK 5)
         val rawEntities = mutableListOf<RawObjectInfo>()
-        val entitiesByHandle = mutableMapOf<Long, CadEntity>()
+        val blockEntitiesRaw = linkedMapOf<String, MutableList<RawObjectInfo>>()
+        val blockBasePoints = mutableMapOf<String, Vec2>()
+        var activeBlockName: String? = null
+
         val unsupportedCounts = mutableMapOf<String, Int>()
         val poly2DVertexCollector = mutableListOf<Vec2>()
         var activePolyLayerHandle: Long? = null
         var activePolyColor: Int? = null
         var activePolyClosed = false
+        var activePolyBlockName: String? = null
+
+        fun addRawTarget(info: RawObjectInfo) {
+            val targetBlk = info.ownerBlockName ?: activeBlockName
+            if (targetBlk != null) {
+                blockEntitiesRaw.getOrPut(targetBlk) { mutableListOf() }.add(info)
+            } else {
+                rawEntities.add(info)
+            }
+        }
 
         for ((handle, rawOffset) in handleOffsets) {
             val localOffset = (rawOffset - streams.objectsFileOffsetBase).toInt()
@@ -477,6 +489,31 @@ object DwgBinaryDecoder {
                 val className = if (typeCode >= 500) classMap[typeCode] else null
 
                 when (typeCode) {
+                    4 -> { // BLOCK
+                        val common = readCommonEntityData(objReader, version, frame.stringReader)
+                        val parsedName = if (version.isR2007Plus) {
+                            frame.stringReader?.readTU()?.trim().orEmpty()
+                        } else {
+                            objReader.readTV(version).trim()
+                        }
+                        val ownerResolved = resolveOwnerBlockName(objReader, frame, handle, common, blockHeaders)
+                        val blkName = parsedName.ifBlank { ownerResolved.orEmpty() }
+                        val isSpace = blkName.isBlank() ||
+                            blkName.startsWith("*Model_Space", ignoreCase = true) ||
+                            blkName.startsWith("*Paper_Space", ignoreCase = true)
+                        if (!isSpace) {
+                            activeBlockName = blkName
+                            blockEntitiesRaw.getOrPut(blkName) { mutableListOf() }
+                            if (!version.isR2007Plus && objReader.bitPos + 128L <= frame.handleStreamBitPos) {
+                                blockBasePoints[blkName] = objReader.read2RD()
+                            }
+                        } else {
+                            activeBlockName = null
+                        }
+                    }
+                    5 -> { // ENDBLK
+                        activeBlockName = null
+                    }
                     15 -> { // POLYLINE (2D)
                         poly2DVertexCollector.clear()
                         val info = decodeEntityRecord(
@@ -485,6 +522,7 @@ object DwgBinaryDecoder {
                         activePolyLayerHandle = info?.layerHandle
                         activePolyColor = info?.entity?.colorArgb
                         activePolyClosed = (info?.entity as? CadPolyline)?.isClosed ?: false
+                        activePolyBlockName = info?.ownerBlockName ?: activeBlockName
                     }
                     10 -> { // VERTEX (2D)
                         val pt = decodeVertex2D(objReader, version, frame)
@@ -498,7 +536,7 @@ object DwgBinaryDecoder {
                                 points = poly2DVertexCollector.toList(),
                                 isClosed = activePolyClosed
                             )
-                            rawEntities.add(RawObjectInfo(handle, 15, activePolyLayerHandle, poly))
+                            addRawTarget(RawObjectInfo(handle, 15, activePolyLayerHandle, activePolyBlockName, poly))
                         }
                         poly2DVertexCollector.clear()
                     }
@@ -508,8 +546,7 @@ object DwgBinaryDecoder {
                         )
                         if (decoded != null) {
                             if (decoded.entity != null) {
-                                rawEntities.add(decoded)
-                                entitiesByHandle[handle] = decoded.entity
+                                addRawTarget(decoded)
                             } else if (decoded.warningType != null) {
                                 unsupportedCounts[decoded.warningType] = (unsupportedCounts[decoded.warningType] ?: 0) + 1
                             }
@@ -522,11 +559,12 @@ object DwgBinaryDecoder {
         }
 
         if (poly2DVertexCollector.size >= 2) {
-            rawEntities.add(
+            addRawTarget(
                 RawObjectInfo(
                     handle = 0L,
                     typeCode = 15,
                     layerHandle = activePolyLayerHandle,
+                    ownerBlockName = activePolyBlockName,
                     entity = CadPolyline(
                         layerName = "0",
                         colorArgb = activePolyColor,
@@ -537,11 +575,34 @@ object DwgBinaryDecoder {
             )
         }
 
-        // Resolve layer handles -> layer names
-        val resolvedEntities = rawEntities.mapNotNull { info ->
-            val e = info.entity ?: return@mapNotNull null
+        // Resolve layer handles -> layer names for Model Space & Blocks
+        fun resolveEntity(info: RawObjectInfo): CadEntity? {
+            val e = info.entity ?: return null
             val layer = info.layerHandle?.let { layersByHandle[it] }
-            if (layer != null) e.copyCommon(layerName = layer.name) else e
+            return if (layer != null) e.copyCommon(layerName = layer.name) else e
+        }
+
+        val resolvedEntities = rawEntities.mapNotNull(::resolveEntity)
+        val resolvedBlocks = linkedMapOf<String, CadBlockDefinition>()
+        for (bName in blockHeaders.values) {
+            if (bName.startsWith("*Model_Space", ignoreCase = true) ||
+                bName.startsWith("*Paper_Space", ignoreCase = true)
+            ) continue
+            val members = blockEntitiesRaw[bName]?.mapNotNull(::resolveEntity).orEmpty()
+            resolvedBlocks[bName] = CadBlockDefinition(
+                name = bName,
+                basePoint = blockBasePoints[bName] ?: Vec2.ZERO,
+                entities = members
+            )
+        }
+        for ((bName, membersRaw) in blockEntitiesRaw) {
+            if (!resolvedBlocks.containsKey(bName)) {
+                resolvedBlocks[bName] = CadBlockDefinition(
+                    name = bName,
+                    basePoint = blockBasePoints[bName] ?: Vec2.ZERO,
+                    entities = membersRaw.mapNotNull(::resolveEntity)
+                )
+            }
         }
 
         val mergedLayers = CadDocument.defaultLayers().associateBy { it.name }.toMutableMap()
@@ -551,6 +612,13 @@ object DwgBinaryDecoder {
         for (e in resolvedEntities) {
             if (!mergedLayers.containsKey(e.layerName)) {
                 mergedLayers[e.layerName] = CadLayer(e.layerName)
+            }
+        }
+        for (blk in resolvedBlocks.values) {
+            for (e in blk.entities) {
+                if (!mergedLayers.containsKey(e.layerName)) {
+                    mergedLayers[e.layerName] = CadLayer(e.layerName)
+                }
             }
         }
 
@@ -567,10 +635,10 @@ object DwgBinaryDecoder {
 
         val doc = CadDocument(
             name = drawingName,
-            units = CadUnits.MILLIMETERS,
+            units = decodedUnits,
             layers = mergedLayers.values.toList(),
             currentLayerName = mergedLayers.keys.firstOrNull() ?: "0",
-            blocks = emptyMap<String, CadBlockDefinition>(),
+            blocks = resolvedBlocks,
             entities = resolvedEntities,
             sourceFormat = CadSourceFormat.DWG,
             sourceUri = sourceUri,
@@ -595,30 +663,7 @@ object DwgBinaryDecoder {
             val handleStreamBits = r.readUMC().coerceIn(0L, objByteSize.toLong() * 8L)
             val dataEndBit = objStartBit + (objByteSize.toLong() * 8L) - handleStreamBits
             val typeCode = r.readBOT(version)
-
-            // Locate optional R2010+ String Stream right before dataEndBit
-            var activeStrReader: DwgBitReader? = null
-            if (dataEndBit > objStartBit + 16 && dataEndBit <= r.totalBits) {
-                strReader.seekBit(dataEndBit - 1L)
-                val hasStrings = strReader.readBit()
-                if (hasStrings == 1 && dataEndBit >= objStartBit + 17) {
-                    strReader.seekBit(dataEndBit - 17L)
-                    var strBitSize = strReader.readRawShortLE().toLong()
-                    var headerBits = 17L
-                    if ((strBitSize and 0x8000L) != 0L && dataEndBit >= objStartBit + 33) {
-                        strBitSize = strBitSize and 0x7FFFL
-                        strReader.seekBit(dataEndBit - 33L)
-                        val hi = strReader.readRawShortLE().toLong()
-                        strBitSize = strBitSize or (hi shl 15)
-                        headerBits = 33L
-                    }
-                    val strStartBit = dataEndBit - headerBits - strBitSize
-                    if (strStartBit >= r.bitPos && strBitSize in 1L..262144L) {
-                        strReader.seekBit(strStartBit)
-                        activeStrReader = strReader
-                    }
-                }
-            }
+            val activeStrReader = locateStringStream(r, strReader, objStartBit, dataEndBit)
             return ObjectHeaderFrame(objByteSize, typeCode, dataEndBit, activeStrReader)
         } else {
             val typeCode = r.readBOT(version)
@@ -628,7 +673,41 @@ object DwgBinaryDecoder {
             } else {
                 objStartBit + objByteSize.toLong() * 8L
             }
-            return ObjectHeaderFrame(objByteSize, typeCode, handleStreamBitPos, null)
+            val activeStrReader = if (version == DwgVersion.R2007 && handleStreamBitPos > r.bitPos) {
+                locateStringStream(r, strReader, objStartBit, handleStreamBitPos)
+            } else {
+                null
+            }
+            return ObjectHeaderFrame(objByteSize, typeCode, handleStreamBitPos, activeStrReader)
+        }
+    }
+
+    private fun locateStringStream(
+        r: DwgBitReader,
+        strReader: DwgBitReader,
+        objStartBit: Long,
+        dataEndBit: Long
+    ): DwgBitReader? {
+        if (dataEndBit <= objStartBit + 16 || dataEndBit > r.totalBits) return null
+        strReader.seekBit(dataEndBit - 1L)
+        val hasStrings = strReader.readBit()
+        if (hasStrings != 1 || dataEndBit < objStartBit + 17) return null
+        strReader.seekBit(dataEndBit - 17L)
+        var strBitSize = strReader.readRawShortLE().toLong()
+        var headerBits = 17L
+        if ((strBitSize and 0x8000L) != 0L && dataEndBit >= objStartBit + 33) {
+            strBitSize = strBitSize and 0x7FFFL
+            strReader.seekBit(dataEndBit - 33L)
+            val hi = strReader.readRawShortLE().toLong()
+            strBitSize = strBitSize or (hi shl 15)
+            headerBits = 33L
+        }
+        val strStartBit = dataEndBit - headerBits - strBitSize
+        return if (strStartBit >= r.bitPos && strBitSize in 1L..262144L) {
+            strReader.seekBit(strStartBit)
+            strReader
+        } else {
+            null
         }
     }
 
@@ -638,6 +717,7 @@ object DwgBinaryDecoder {
         if (bytes.size < 0x20) return null
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val numLocators = bb.getInt(0x15).coerceIn(0, 16)
+        var headerOff = -1; var headerSize = 0
         var classesOff = -1; var classesSize = 0
         var handlesOff = -1; var handlesSize = 0
 
@@ -650,21 +730,52 @@ object DwgBinaryDecoder {
             pos += 9
             if (seeker < 0 || size <= 0 || seeker + size > bytes.size) continue
             when (recNo) {
+                0 -> { headerOff = seeker; headerSize = size }
                 1 -> { classesOff = seeker; classesSize = size }
                 2 -> { handlesOff = seeker; handlesSize = size }
             }
         }
         if (handlesOff < 0) return null
 
+        val headerBytes = if (headerOff >= 0) bytes.copyOfRange(headerOff, headerOff + headerSize) else ByteArray(0)
         val classesBytes = if (classesOff >= 0) bytes.copyOfRange(classesOff, classesOff + classesSize) else ByteArray(0)
         val handlesBytes = bytes.copyOfRange(handlesOff, handlesOff + handlesSize)
         return DecodedStreams(
             version = version,
+            headerBytes = headerBytes,
             classesBytes = classesBytes,
             handlesBytes = handlesBytes,
             objectsBytes = bytes,
             objectsFileOffsetBase = 0L
         )
+    }
+
+    private fun extractR2007StreamsCompat(bytes: ByteArray): DecodedStreams? {
+        val unpacked = DwgReedSolomon.extractR2007Streams(bytes) ?: return null
+        return DecodedStreams(
+            version = DwgVersion.R2007,
+            headerBytes = unpacked.headerBytes,
+            classesBytes = unpacked.classesBytes,
+            handlesBytes = unpacked.handlesBytes,
+            objectsBytes = unpacked.objectsBytes,
+            objectsFileOffsetBase = 0L
+        )
+    }
+
+    private fun parseHeaderUnits(headerBytes: ByteArray): CadUnits {
+        if (headerBytes.size < 5) return CadUnits.MILLIMETERS
+        // Look for Mobile CAD byte-aligned unit sentinel "MCU1" + dxfCode byte
+        for (i in 0..(headerBytes.size - 5)) {
+            if (headerBytes[i] == 0x4D.toByte() &&
+                headerBytes[i + 1] == 0x43.toByte() &&
+                headerBytes[i + 2] == 0x55.toByte() &&
+                headerBytes[i + 3] == 0x31.toByte()
+            ) {
+                val code = headerBytes[i + 4].toInt() and 0xFF
+                return CadUnits.fromDxfCode(code)
+            }
+        }
+        return CadUnits.MILLIMETERS
     }
 
     // ==================== R2004 / R2010 / R2013 / R2018 (AC1018, AC1024, AC1027, AC1032) ====================
@@ -765,7 +876,7 @@ object DwgBinaryDecoder {
             val secName = nameBytes.takeWhile { it != 0.toByte() }.toByteArray().decodeToString().trim()
             smPos += 96
 
-            val needSection = secName in setOf("AcDb:Classes", "AcDb:Handles", "AcDb:AcDbObjects")
+            val needSection = secName in setOf("AcDb:Header", "AcDb:Classes", "AcDb:Handles", "AcDb:AcDbObjects")
             val assembled = when {
                 !needSection -> null
                 dataSize == 0 -> ByteArray(0)
@@ -825,6 +936,7 @@ object DwgBinaryDecoder {
         val objects = namedSectionBytes["AcDb:AcDbObjects"] ?: return null
         return DecodedStreams(
             version = version,
+            headerBytes = namedSectionBytes["AcDb:Header"] ?: ByteArray(0),
             classesBytes = namedSectionBytes["AcDb:Classes"] ?: ByteArray(0),
             handlesBytes = handles,
             objectsBytes = objects,
@@ -966,7 +1078,7 @@ object DwgBinaryDecoder {
             r.readBit(); r.readBit(); r.readBit()
         }
         var safety = 0
-        while (r.bitPos < endBit - 16 && safety < 2000) {
+        while (r.bitPos < endBit - 8 && safety < 2000) {
             safety++
             try {
                 val classNum = r.readBS()
@@ -1192,6 +1304,26 @@ object DwgBinaryDecoder {
         return null
     }
 
+    private fun resolveOwnerBlockName(
+        r: DwgBitReader,
+        frame: ObjectHeaderFrame,
+        selfHandle: Long,
+        common: CommonEntityInfo,
+        blockHeaders: Map<Long, String>
+    ): String? {
+        if (common.entMode != 0 || blockHeaders.isEmpty()) return null
+        if (frame.handleStreamBitPos <= 0L || frame.handleStreamBitPos >= r.totalBits) return null
+        r.seekBit(frame.handleStreamBitPos)
+        val (_, ownerHandle) = r.resolveHandle(selfHandle)
+        val blkName = blockHeaders[ownerHandle] ?: return null
+        if (blkName.startsWith("*Model_Space", ignoreCase = true) ||
+            blkName.startsWith("*Paper_Space", ignoreCase = true)
+        ) {
+            return null
+        }
+        return blkName
+    }
+
     private fun decodeVertex2D(
         r: DwgBitReader,
         version: DwgVersion,
@@ -1223,8 +1355,13 @@ object DwgBinaryDecoder {
             typeCode == 17 -> "ARC"
             typeCode == 18 -> "CIRCLE"
             typeCode == 19 -> "LINE"
+            typeCode == 20 -> "DIMENSION_ORDINATE"
             typeCode == 21 -> "DIMENSION_LINEAR"
             typeCode == 22 -> "DIMENSION_ALIGNED"
+            typeCode == 23 -> "DIMENSION_ANGULAR_3PT"
+            typeCode == 24 -> "DIMENSION_DIAMETER"
+            typeCode == 25 -> "DIMENSION_RADIUS"
+            typeCode == 26 -> "DIMENSION_ANGULAR_2LN"
             typeCode == 27 -> "POINT"
             typeCode == 31 -> "SOLID"
             typeCode == 32 -> "TRACE"
@@ -1372,7 +1509,13 @@ object DwgBinaryDecoder {
                     isClosed = true
                 ).takeIf { it.points.size >= 2 }
             }
-            "DIMENSION_LINEAR", "DIMENSION_ALIGNED" -> {
+            "DIMENSION_LINEAR",
+            "DIMENSION_ALIGNED",
+            "DIMENSION_ORDINATE",
+            "DIMENSION_ANGULAR_3PT",
+            "DIMENSION_ANGULAR_2LN",
+            "DIMENSION_DIAMETER",
+            "DIMENSION_RADIUS" -> {
                 if (version.isR2010Plus) r.readRawByte() // version
                 r.read3BD() // extrusion
                 r.read2RD() // textMidpt
@@ -1391,12 +1534,28 @@ object DwgBinaryDecoder {
                 val defPt = r.read3BD()
                 val p1 = r.read3BD()
                 val p2 = r.read3BD()
-                val dimType = if (resolvedType == "DIMENSION_ALIGNED" || (flags and 1) != 0) DimensionType.ALIGNED else DimensionType.LINEAR
+                val p3 = if (r.bitPos + 6L <= frame.handleStreamBitPos) r.read3BD() else null
+                val dimType = when (resolvedType) {
+                    "DIMENSION_ALIGNED" -> DimensionType.ALIGNED
+                    "DIMENSION_ANGULAR_3PT", "DIMENSION_ANGULAR_2LN" -> DimensionType.ANGULAR
+                    "DIMENSION_DIAMETER" -> DimensionType.DIAMETER
+                    "DIMENSION_RADIUS" -> DimensionType.RADIUS
+                    "DIMENSION_ORDINATE" -> DimensionType.ORDINATE
+                    else -> when (flags and 0x07) {
+                        1 -> DimensionType.ALIGNED
+                        2 -> DimensionType.ANGULAR
+                        3 -> DimensionType.DIAMETER
+                        4 -> DimensionType.RADIUS
+                        6 -> DimensionType.ORDINATE
+                        else -> DimensionType.LINEAR
+                    }
+                }
                 CadDimension(
                     colorArgb = colorArgb,
                     dimType = dimType,
                     p1 = p1,
                     p2 = p2,
+                    p3 = if (dimType == DimensionType.ANGULAR) p3 else null,
                     dimLinePoint = defPt,
                     textOverride = userText.ifEmpty { null }
                 )
@@ -1416,7 +1575,137 @@ object DwgBinaryDecoder {
                     r.readTV(version)
                 }).replace("\\P", "\n").trim()
                 if (text.isNotEmpty()) {
-                    CadText(colorArgb = colorArgb, position = pt, text = text, height = height, rotationDeg = xAxis.angleDeg())
+                    CadText(
+                        colorArgb = colorArgb,
+                        position = pt,
+                        text = text,
+                        height = height,
+                        rotationDeg = xAxis.angleDeg(),
+                        isMultiline = true
+                    )
+                } else null
+            }
+            "HATCH" -> {
+                if (version.isR2004Plus) {
+                    val isGrad = r.readBL()
+                    r.readBL() // reserved
+                    r.readBD() // gradAngle
+                    r.readBD() // gradShift
+                    r.readBL() // singleColor
+                    r.readBD() // tint
+                    val numGradColors = r.readBL().coerceIn(0, 32)
+                    for (i in 0 until numGradColors) {
+                        r.readBD()
+                        r.readCMC(version, frame.stringReader)
+                    }
+                    if (isGrad != 0 || numGradColors > 0) {
+                        if (version.isR2007Plus) frame.stringReader?.readTU() else r.readTV(version)
+                    } else if (version.isR2007Plus) {
+                        frame.stringReader?.readTU()
+                    } else {
+                        r.readTV(version)
+                    }
+                }
+                r.read3BD() // elevation
+                r.read3BD() // extrusion
+                val patternName = if (version.isR2007Plus) {
+                    frame.stringReader?.readTU()?.trim().orEmpty()
+                } else {
+                    r.readTV(version).trim()
+                }
+                val solidFill = r.readBit() == 1
+                r.readBit() // associative
+                val numLoops = r.readBL().coerceIn(0, 128)
+                var chosenBoundary = emptyList<Vec2>()
+                for (loopIdx in 0 until numLoops) {
+                    val pathType = r.readBL()
+                    val loopPts = mutableListOf<Vec2>()
+                    if ((pathType and 2) != 0) {
+                        val hasBulges = r.readBit() == 1
+                        r.readBit() // isClosed
+                        val numPts = r.readBL().coerceIn(0, 50000)
+                        for (k in 0 until numPts) {
+                            loopPts.add(r.read2RD())
+                            if (hasBulges) r.readBD()
+                        }
+                    } else {
+                        val numEdges = r.readBL().coerceIn(0, 10000)
+                        for (k in 0 until numEdges) {
+                            when (r.readRawByte()) {
+                                1 -> {
+                                    val s = r.read2RD()
+                                    val e = r.read2RD()
+                                    if (loopPts.isEmpty()) loopPts.add(s)
+                                    loopPts.add(e)
+                                }
+                                2 -> {
+                                    r.read2RD(); r.readBD(); r.readBD(); r.readBD(); r.readBit()
+                                }
+                                3 -> {
+                                    r.read2RD(); r.read2RD(); r.readBD(); r.readBD(); r.readBD(); r.readBit()
+                                }
+                                4 -> {
+                                    val deg = r.readBL()
+                                    r.readBit(); r.readBit()
+                                    val nk = r.readBL().coerceIn(0, 2000)
+                                    val nc = r.readBL().coerceIn(0, 2000)
+                                    for (j in 0 until nk) r.readBD()
+                                    for (j in 0 until nc) r.read2RD()
+                                }
+                            }
+                        }
+                    }
+                    r.readBL() // numBoundaryHandles
+                    if (chosenBoundary.isEmpty() && loopPts.size >= 3) {
+                        chosenBoundary = loopPts
+                    }
+                }
+                var angleDeg = 45.0
+                var scale = 1.0
+                if (r.bitPos + 32L <= frame.handleStreamBitPos) {
+                    r.readBS() // hatchStyle
+                    r.readBS() // patternType
+                    if (!solidFill && r.bitPos + 64L <= frame.handleStreamBitPos) {
+                        angleDeg = Math.toDegrees(r.readBD())
+                        if (r.bitPos + 16L <= frame.handleStreamBitPos) {
+                            scale = r.readBD().coerceAtLeast(0.05)
+                        }
+                    }
+                }
+                if (chosenBoundary.size >= 3) {
+                    CadHatch(
+                        colorArgb = colorArgb,
+                        boundary = chosenBoundary,
+                        patternName = patternName.ifEmpty { if (solidFill) "SOLID" else "ANSI31" },
+                        scale = scale,
+                        angleDeg = angleDeg,
+                        solidFill = solidFill
+                    )
+                } else null
+            }
+            "MLINE" -> {
+                val width = r.readBD().coerceAtLeast(0.5)
+                r.readRawByte() // justification
+                r.read3BD() // basePoint
+                r.read3BD() // extrusion
+                val openClosed = r.readBS()
+                r.readRawByte() // linesInStyle
+                val numVerts = r.readBS().coerceIn(0, 10000)
+                val pts = ArrayList<Vec2>(numVerts)
+                for (i in 0 until numVerts) {
+                    pts.add(r.read3BD())
+                    r.read3BD() // seg dir
+                    r.read3BD() // miter dir
+                    val segParams = r.readBS().coerceIn(0, 256)
+                    for (j in 0 until segParams) r.readBD()
+                }
+                if (pts.size >= 2) {
+                    CadMultiline(
+                        colorArgb = colorArgb,
+                        points = pts,
+                        width = width,
+                        isClosed = (openClosed and 2) != 0
+                    )
                 } else null
             }
             "SPLINE" -> {
@@ -1479,11 +1768,15 @@ object DwgBinaryDecoder {
         val resolvedLayerHandle = if (entity != null) {
             resolveEntityLayerHandle(r, frame, version, handle, common, layersByHandle)
         } else null
+        val ownerBlockName = if (entity != null) {
+            resolveOwnerBlockName(r, frame, handle, common, blockHeaders)
+        } else null
 
         return RawObjectInfo(
             handle = handle,
             typeCode = typeCode,
             layerHandle = resolvedLayerHandle,
+            ownerBlockName = ownerBlockName,
             entity = entity,
             warningType = if (entity == null && resolvedType != null && resolvedType !in setOf("POLYLINE", "SEQEND", "VERTEX")) resolvedType else null
         )

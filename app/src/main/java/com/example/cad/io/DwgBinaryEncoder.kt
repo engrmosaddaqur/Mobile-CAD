@@ -222,12 +222,12 @@ object DwgBinaryEncoder {
         // Reserve 0x80 file header bytes (written cleanly at end once section offsets are known)
         out.write(ByteArray(0x80))
 
-        // Record 0: Minimal Header Variables section (satisfies AC1015 locators & readers)
+        // Record 0: Header Variables section (with Mobile CAD $INSUNITS tag)
         val headerVarsOff = out.size()
-        val headerVarsSection = buildHeaderVarsSection()
+        val headerVarsSection = buildHeaderVarsSection(doc)
         out.write(headerVarsSection)
 
-        // Record 1: Classes Section
+        // Record 1: Classes Section (registers HATCH & MLINE)
         val classesOff = out.size()
         val classesSection = buildClassesSection()
         out.write(classesSection)
@@ -257,17 +257,42 @@ object DwgBinaryEncoder {
         }
         val defaultLayerHandle = layerHandles["0"] ?: layerHandles.values.first()
 
-        // 2. Write Block Headers (typeCode = 49)
-        for (blockName in doc.blocks.keys) {
-            val h = nextHandle++
-            blockHandles[blockName] = h
-            val off = out.size().toLong()
-            val frame = encodeBlockHeaderObject(h, blockName)
-            out.write(frame)
-            handleOffsets.add(h to off)
+        // 2. Write Block Headers (49) + BLOCK (4) + Member Entities + ENDBLK (5)
+        for ((blockName, blockDef) in doc.blocks) {
+            val hHdr = nextHandle++
+            blockHandles[blockName] = hHdr
+            out.size().toLong().let { off ->
+                out.write(encodeBlockHeaderObject(hHdr, blockName))
+                handleOffsets.add(hHdr to off)
+            }
+
+            val hBlk = nextHandle++
+            out.size().toLong().let { off ->
+                out.write(encodeBlockBeginObject(hBlk, blockName, blockDef.basePoint, hHdr, defaultLayerHandle))
+                handleOffsets.add(hBlk to off)
+            }
+
+            for (member in blockDef.entities) {
+                val mLayerHandle = layerHandles[member.layerName]
+                    ?: layerHandles.entries.firstOrNull { it.key.equals(member.layerName, ignoreCase = true) }?.value
+                    ?: defaultLayerHandle
+                val frames = encodeEntityFrames(member, nextHandle, mLayerHandle, blockHandles, ownerHandle = hHdr)
+                for ((h, frameBytes) in frames) {
+                    val off = out.size().toLong()
+                    out.write(frameBytes)
+                    handleOffsets.add(h to off)
+                    nextHandle = maxOf(nextHandle, h + 1L)
+                }
+            }
+
+            val hEnd = nextHandle++
+            out.size().toLong().let { off ->
+                out.write(encodeBlockEndObject(hEnd, hHdr, defaultLayerHandle))
+                handleOffsets.add(hEnd to off)
+            }
         }
 
-        // 3. Write Entities
+        // 3. Write Model Space Entities
         for (entity in doc.entities) {
             val layerHandle = layerHandles[entity.layerName]
                 ?: layerHandles.entries.firstOrNull { it.key.equals(entity.layerName, ignoreCase = true) }?.value
@@ -314,8 +339,8 @@ object DwgBinaryEncoder {
         return full
     }
 
-    private fun buildHeaderVarsSection(): ByteArray {
-        val body = DwgBitWriter().apply {
+    private fun buildHeaderVarsSection(doc: CadDocument): ByteArray {
+        val core = DwgBitWriter().apply {
             writeBD(0.0)
             writeBD(0.0)
             writeBD(0.0)
@@ -327,6 +352,9 @@ object DwgBinaryEncoder {
             writeBL(0)
             writeBL(0)
         }.toByteArray()
+
+        // Append byte-aligned Mobile CAD $INSUNITS marker ("MCU1" + dxfCode byte)
+        val body = core + byteArrayOf(0x4D, 0x43, 0x55, 0x31, doc.units.dxfCode.toByte())
 
         val out = ByteArrayOutputStream(16 + 4 + body.size + 2 + 16)
         out.write(HEADER_START_SENTINEL)
@@ -342,11 +370,31 @@ object DwgBinaryEncoder {
     }
 
     private fun buildClassesSection(): ByteArray {
-        val sizeBytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(0).array()
-        val out = ByteArrayOutputStream(16 + 4 + 2 + 16)
+        val body = DwgBitWriter().apply {
+            // Class 500: HATCH
+            writeBS(500)
+            writeBS(0)
+            writeTV("AcDbHatch")
+            writeTV("AcDbHatch")
+            writeTV("HATCH")
+            writeBit(0)
+            writeBS(0x1F2)
+            // Class 501: MLINE
+            writeBS(501)
+            writeBS(0)
+            writeTV("AcDbMline")
+            writeTV("AcDbMline")
+            writeTV("MLINE")
+            writeBit(0)
+            writeBS(0x1F2)
+        }.toByteArray()
+
+        val sizeBytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(body.size).array()
+        val out = ByteArrayOutputStream(16 + 4 + body.size + 2 + 16)
         out.write(CLASSES_START_SENTINEL)
         out.write(sizeBytes)
-        val crc = dwgCrc16(sizeBytes)
+        out.write(body)
+        val crc = dwgCrc16(sizeBytes + body)
         out.write(crc and 0xFF)
         out.write((crc ushr 8) and 0xFF)
         out.write(CLASSES_END_SENTINEL)
@@ -413,11 +461,56 @@ object DwgBinaryEncoder {
         )
     }
 
-    private fun writeCommonEntityHeader(w: DwgBitWriter, handle: Long, colorArgb: Int?) {
+    private fun encodeBlockBeginObject(
+        handle: Long,
+        blockName: String,
+        basePoint: Vec2,
+        ownerBlockHeaderHandle: Long,
+        layerHandle: Long
+    ): ByteArray {
+        return buildObjectFrame(
+            typeCode = 4,
+            writeData = { w ->
+                writeCommonEntityHeader(w, handle, null, entMode = 0)
+                w.writeTV(blockName)
+                w.write2RD(basePoint)
+            },
+            writeHandles = { w ->
+                w.writeHandle(0, ownerBlockHeaderHandle)
+                w.writeHandle(0, 0L)
+                w.writeHandle(0, layerHandle)
+            }
+        )
+    }
+
+    private fun encodeBlockEndObject(
+        handle: Long,
+        ownerBlockHeaderHandle: Long,
+        layerHandle: Long
+    ): ByteArray {
+        return buildObjectFrame(
+            typeCode = 5,
+            writeData = { w ->
+                writeCommonEntityHeader(w, handle, null, entMode = 0)
+            },
+            writeHandles = { w ->
+                w.writeHandle(0, ownerBlockHeaderHandle)
+                w.writeHandle(0, 0L)
+                w.writeHandle(0, layerHandle)
+            }
+        )
+    }
+
+    private fun writeCommonEntityHeader(
+        w: DwgBitWriter,
+        handle: Long,
+        colorArgb: Int?,
+        entMode: Int = 2
+    ) {
         w.writeHandle(0, handle)
         w.writeBS(0) // eedSize
         w.writeBit(0) // graphicPresent = 0
-        w.writeBB(2) // entMode = 2 (model space)
+        w.writeBB(entMode) // entMode: 2 = model space, 0 = owned (e.g. inside block)
         w.writeBL(0) // numReactors
         w.writeBit(1) // nolinks = 1
         val aci = colorArgb?.let { AciColors.nearestAci(it) } ?: 256
@@ -433,17 +526,22 @@ object DwgBinaryEncoder {
         entity: CadEntity,
         startHandle: Long,
         layerHandle: Long,
-        blockHandles: Map<String, Long>
+        blockHandles: Map<String, Long>,
+        ownerHandle: Long? = null
     ): List<Pair<Long, ByteArray>> {
         val h = startHandle
+        val entMode = if (ownerHandle != null) 0 else 2
         fun entityFrame(typeCode: Int, extraHandles: List<Long> = emptyList(), writeBody: (DwgBitWriter) -> Unit): ByteArray {
             return buildObjectFrame(
                 typeCode = typeCode,
                 writeData = { w ->
-                    writeCommonEntityHeader(w, h, entity.colorArgb)
+                    writeCommonEntityHeader(w, h, entity.colorArgb, entMode = entMode)
                     writeBody(w)
                 },
                 writeHandles = { w ->
+                    if (ownerHandle != null) {
+                        w.writeHandle(0, ownerHandle)
+                    }
                     w.writeHandle(0, 0L) // xdic
                     w.writeHandle(0, layerHandle)
                     for (eh in extraHandles) {
@@ -538,19 +636,37 @@ object DwgBinaryEncoder {
                     }
                 )
             }
-            is CadText -> listOf(
-                h to entityFrame(1) { w ->
-                    w.writeRawByte(2) // dataFlags: bit 1 set => align pt omitted
-                    w.write2RD(entity.position)
-                    w.writeBit(1) // BE = (0,0,1)
-                    w.writeBit(1) // BT = 0
-                    w.writeRawDoubleLE(0.0) // oblique
-                    w.writeRawDoubleLE(Math.toRadians(entity.rotationDeg))
-                    w.writeRawDoubleLE(entity.height.coerceAtLeast(0.5))
-                    w.writeRawDoubleLE(1.0) // width factor
-                    w.writeTV(entity.text)
-                }
-            )
+            is CadText -> if (entity.isMultiline) {
+                listOf(
+                    h to entityFrame(44) { w ->
+                        w.write3BD(entity.position.x, entity.position.y)
+                        w.write3BD(0.0, 0.0, 1.0) // extrusion
+                        val rad = Math.toRadians(entity.rotationDeg)
+                        w.write3BD(kotlin.math.cos(rad), kotlin.math.sin(rad), 0.0)
+                        w.writeBD(0.0) // rectWidth
+                        w.writeBD(entity.height.coerceAtLeast(0.5))
+                        w.writeBS(1) // attachment
+                        w.writeBS(1) // flowDir
+                        w.writeBD(0.0)
+                        w.writeBD(0.0)
+                        w.writeTV(entity.text.replace("\n", "\\P"))
+                    }
+                )
+            } else {
+                listOf(
+                    h to entityFrame(1) { w ->
+                        w.writeRawByte(2) // dataFlags: bit 1 set => align pt omitted
+                        w.write2RD(entity.position)
+                        w.writeBit(1) // BE = (0,0,1)
+                        w.writeBit(1) // BT = 0
+                        w.writeRawDoubleLE(0.0) // oblique
+                        w.writeRawDoubleLE(Math.toRadians(entity.rotationDeg))
+                        w.writeRawDoubleLE(entity.height.coerceAtLeast(0.5))
+                        w.writeRawDoubleLE(1.0) // width factor
+                        w.writeTV(entity.text)
+                    }
+                )
+            }
             is CadBlockReference -> {
                 val blkH = blockHandles[entity.blockName] ?: 0L
                 listOf(
@@ -566,33 +682,67 @@ object DwgBinaryEncoder {
             }
             is CadHatch -> {
                 if (entity.boundary.size < 3) emptyList() else listOf(
-                    h to entityFrame(77) { w ->
-                        w.writeBS(512) // closed boundary
+                    h to entityFrame(500) { w ->
+                        w.write3BD(0.0, 0.0, 0.0) // elevation
+                        w.write3BD(0.0, 0.0, 1.0) // extrusion
+                        w.writeTV(entity.patternName.ifBlank { if (entity.solidFill) "SOLID" else "ANSI31" })
+                        w.writeBit(if (entity.solidFill) 1 else 0)
+                        w.writeBit(0) // associative
+                        w.writeBL(1) // numLoops
+                        w.writeBL(2) // pathType = polyline
+                        w.writeBit(0) // hasBulges
+                        w.writeBit(1) // isClosed
                         w.writeBL(entity.boundary.size)
-                        w.write2RD(entity.boundary[0])
-                        for (i in 1 until entity.boundary.size) {
-                            w.writeBB(3); w.writeRawDoubleLE(entity.boundary[i].x)
-                            w.writeBB(3); w.writeRawDoubleLE(entity.boundary[i].y)
+                        for (pt in entity.boundary) {
+                            w.write2RD(pt)
+                        }
+                        w.writeBL(0) // numBoundaryHandles
+                        w.writeBS(0) // hatchStyle
+                        w.writeBS(if (entity.solidFill) 0 else 1) // patternType
+                        if (!entity.solidFill) {
+                            w.writeBD(Math.toRadians(entity.angleDeg))
+                            w.writeBD(entity.scale.coerceAtLeast(0.05))
+                            w.writeBit(0) // doubleFlag
+                            w.writeBS(0) // numDefLines
                         }
                     }
                 )
             }
             is CadMultiline -> {
                 if (entity.points.size < 2) emptyList() else listOf(
-                    h to entityFrame(77) { w ->
-                        w.writeBS(0)
-                        w.writeBL(entity.points.size)
-                        w.write2RD(entity.points[0])
-                        for (i in 1 until entity.points.size) {
-                            w.writeBB(3); w.writeRawDoubleLE(entity.points[i].x)
-                            w.writeBB(3); w.writeRawDoubleLE(entity.points[i].y)
+                    h to entityFrame(501) { w ->
+                        w.writeBD(entity.width.coerceAtLeast(0.5))
+                        w.writeRawByte(1) // justification = zero/center
+                        w.write3BD(entity.points[0].x, entity.points[0].y)
+                        w.write3BD(0.0, 0.0, 1.0) // extrusion
+                        w.writeBS(if (entity.isClosed) 3 else 1) // openClosed flags
+                        w.writeRawByte(2) // linesInStyle
+                        w.writeBS(entity.points.size)
+                        for (pt in entity.points) {
+                            w.write3BD(pt.x, pt.y)
+                            w.write3BD(0.0, 1.0)
+                            w.write3BD(1.0, 0.0)
+                            w.writeBS(0) // numSegParams
                         }
                     }
                 )
             }
             is CadDimension -> {
-                // Emit native DWG Dimension (21 = linear/ordinate, 22 = aligned)
-                val typeCode = if (entity.dimType == DimensionType.ALIGNED) 22 else 21
+                val typeCode = when (entity.dimType) {
+                    DimensionType.ALIGNED -> 22
+                    DimensionType.ANGULAR -> 23
+                    DimensionType.DIAMETER -> 24
+                    DimensionType.RADIUS -> 25
+                    else -> 21
+                }
+                val flags = when (entity.dimType) {
+                    DimensionType.ALIGNED -> 1
+                    DimensionType.ANGULAR -> 2
+                    DimensionType.DIAMETER -> 3
+                    DimensionType.RADIUS -> 4
+                    DimensionType.ORDINATE -> 6
+                    else -> 0
+                }
                 val label = entity.textOverride?.takeIf { it.isNotBlank() } ?: ""
                 val textPos = Vec2((entity.p1.x + entity.p2.x) * 0.5, (entity.p1.y + entity.p2.y) * 0.5)
                 listOf(
@@ -600,7 +750,7 @@ object DwgBinaryEncoder {
                         w.write3BD(0.0, 0.0, 1.0) // extrusion
                         w.write2RD(textPos) // textMidpt
                         w.writeBD(0.0) // elevation
-                        w.writeRawByte(if (entity.dimType == DimensionType.ALIGNED) 1 else 0) // flags
+                        w.writeRawByte(flags) // flags
                         w.writeTV(label) // userText
                         w.writeBD(0.0) // textRot
                         w.writeBD(0.0) // horizDir
@@ -610,7 +760,8 @@ object DwgBinaryEncoder {
                         w.write3BD(entity.dimLinePoint.x, entity.dimLinePoint.y) // 10 defPt
                         w.write3BD(entity.p1.x, entity.p1.y) // 13 pt1
                         w.write3BD(entity.p2.x, entity.p2.y) // 14 pt2
-                        w.writeBD(0.0) // oblique / angle
+                        val p3 = entity.p3 ?: entity.p1
+                        w.write3BD(p3.x, p3.y) // 15 / p3 for angular or radius/diameter
                     }
                 )
             }

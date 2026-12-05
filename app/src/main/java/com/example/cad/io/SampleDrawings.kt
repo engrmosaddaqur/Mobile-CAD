@@ -14,6 +14,14 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+enum class CadTemplatePreset(val id: String, val label: String, val subtitle: String) {
+    BLANK("blank", "Blank Sheet", "Clean model space & standard layers"),
+    STUDIO_FLOOR_PLAN("arch_floor_plan", "Architectural Plan", "Walls, door block & dimensions"),
+    SPUR_GEAR("mech_gear", "Spur Gear 16T", "Mechanical gear & bolt pitch circle"),
+    STEEL_PORTAL_FRAME("struct_portal", "Portal Frame", "Steel columns, rafters & hatch"),
+    RAILWAY_TURNOUT("rail_turnout", "Railway 1:9", "Main line & diverging turnout")
+}
+
 object SampleDrawings {
 
     fun blankDrawing(
@@ -27,6 +35,43 @@ object SampleDrawings {
             projectGroup = projectGroup,
             units = units,
             sourceFormat = sourceFormat
+        )
+    }
+
+    fun instantiateTemplate(
+        preset: CadTemplatePreset,
+        name: String,
+        projectGroup: String = "Default Project",
+        units: CadUnits = CadUnits.MILLIMETERS,
+        sourceFormat: CadSourceFormat = CadSourceFormat.DWG
+    ): CadDocument {
+        val base = when (preset) {
+            CadTemplatePreset.BLANK -> return blankDrawing(
+                name = name,
+                projectGroup = projectGroup,
+                units = units,
+                sourceFormat = sourceFormat
+            )
+            CadTemplatePreset.STUDIO_FLOOR_PLAN -> architecturalStudioFloorPlan()
+            CadTemplatePreset.SPUR_GEAR -> mechanicalGearBracket()
+            CadTemplatePreset.STEEL_PORTAL_FRAME -> structuralSteelPortalFrame()
+            CadTemplatePreset.RAILWAY_TURNOUT -> railwayTrackTurnoutYard()
+        }
+        val cleanName = name.ifBlank { base.name }
+        val updatedLayouts = base.layouts.map { layout ->
+            if (!layout.isModelSpace) {
+                layout.copy(titleBlockTitle = cleanName.uppercase())
+            } else {
+                layout
+            }
+        }
+        return base.copy(
+            name = cleanName,
+            projectGroup = projectGroup.ifBlank { base.projectGroup },
+            units = units,
+            sourceFormat = sourceFormat,
+            layouts = updatedLayouts,
+            lastModifiedMs = System.currentTimeMillis()
         )
     }
 

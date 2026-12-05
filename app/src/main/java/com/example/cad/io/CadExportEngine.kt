@@ -16,10 +16,14 @@ import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLineType
+import com.example.cad.model.DimArrowStyle
 import com.example.cad.model.DimensionType
+import com.example.cad.model.Vec2
 import java.io.OutputStream
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -32,7 +36,7 @@ object CadExportEngine {
             ExportFormat.DWG -> {
                 val ok = DwgEngine.writeDwg(doc, outputStream)
                 if (!ok) {
-                    error("Binary DWG writing requires native LibreDWG / ODA SDK. Use DXF export for full AutoCAD/BricsCAD compatibility.")
+                    error("Binary DWG encoding failed for '${doc.name}'. Try DXF or .cadmaster export.")
                 }
             }
             ExportFormat.PDF -> CadVectorExporter.exportToPdf(doc, outputStream, config)
@@ -90,6 +94,7 @@ object CadExportEngine {
                 plottableLayersOnly = config.plottableLayersOnly,
                 monochrome = config.isMonochrome,
                 includeGrid = config.includeGrid,
+                plotScaleLabel = config.plotScale.label,
                 precomputedBounds = null,
                 isThumbnail = false
             )
@@ -169,6 +174,7 @@ object CadExportEngine {
         plottableLayersOnly: Boolean,
         monochrome: Boolean,
         includeGrid: Boolean,
+        plotScaleLabel: String = "Fit to Sheet",
         precomputedBounds: Bounds2D? = null,
         isThumbnail: Boolean = false
     ) {
@@ -189,7 +195,7 @@ object CadExportEngine {
 
         val pad = if (drawTitleBlock) max(48f, min(widthPx, heightPx) * 0.04f) else max(16f, min(widthPx, heightPx) * 0.08f)
         val availW = max(10f, widthPx - pad * 2f)
-        val availH = max(10f, heightPx - pad * 2f - (if (drawTitleBlock) max(56f, heightPx * 0.05f) else 0f))
+        val availH = max(10f, heightPx - pad * 2f - (if (drawTitleBlock) max(68f, heightPx * 0.07f) else 0f))
         val bw = max(1e-3, bounds.width)
         val bh = max(1e-3, bounds.height)
         val scale = min(availW / bw, availH / bh)
@@ -262,21 +268,27 @@ object CadExportEngine {
         }
 
         if (drawTitleBlock) {
+            val layout = doc.activeLayout
+            val heading = layout.titleBlockTitle.ifBlank { doc.name }
+            val dwgNo = layout.titleBlockDrawingNo.ifBlank { "DWG-001" }
+            val author = layout.titleBlockAuthor.ifBlank { "Mobile CAD" }
+
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = max(2f, widthPx * 0.0014f)
                 color = if (invertWhiteLines) Color.rgb(30, 41, 59) else Color.CYAN
             }
             val m = max(24f, pad * 0.6f)
-            val boxW = max(320f, widthPx * 0.28f)
-            val boxH = max(56f, heightPx * 0.06f)
+            val boxW = max(360f, widthPx * 0.34f)
+            val boxH = max(68f, heightPx * 0.072f)
             canvas.drawRect(m, m, widthPx - m, heightPx - m, borderPaint)
             canvas.drawRect(widthPx - m - boxW, heightPx - m - boxH, widthPx - m, heightPx - m, borderPaint)
+            canvas.drawLine(widthPx - m - boxW, heightPx - m - boxH * 0.48f, widthPx - m, heightPx - m - boxH * 0.48f, borderPaint)
             textPaint.color = borderPaint.color
-            textPaint.textSize = max(14f, boxH * 0.28f)
-            canvas.drawText("${doc.name} | ${doc.activeLayout.name}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.54f, textPaint)
-            textPaint.textSize = max(11f, boxH * 0.21f)
-            canvas.drawText("Mobile CAD | Units: ${doc.units.shortLabel} | Entities: ${plotEntities.size}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.20f, textPaint)
+            textPaint.textSize = max(14f, boxH * 0.26f)
+            canvas.drawText("$heading | $dwgNo | ${layout.name}", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.60f, textPaint)
+            textPaint.textSize = max(11f, boxH * 0.19f)
+            canvas.drawText("$author • $plotScaleLabel • ${doc.units.shortLabel} • ${plotEntities.size} objs", widthPx - m - boxW + 14f, heightPx - m - boxH * 0.18f, textPaint)
         }
     }
 
@@ -333,11 +345,15 @@ object CadExportEngine {
             is CadPoint -> canvas.drawCircle(toX(entity.position.x), toY(entity.position.y), 3f, paint)
             is CadText -> {
                 textPaint.color = paint.color
-                textPaint.textSize = max(9f, (entity.height * scale).toFloat())
+                val sz = max(9f, (entity.height * scale).toFloat())
+                textPaint.textSize = sz
                 canvas.save()
                 canvas.translate(toX(entity.position.x), toY(entity.position.y))
                 canvas.rotate(-entity.rotationDeg.toFloat())
-                canvas.drawText(entity.text, 0f, 0f, textPaint)
+                val lines = if (entity.isMultiline || '\n' in entity.text) entity.text.split("\n") else listOf(entity.text)
+                lines.forEachIndexed { lineIdx, lineStr ->
+                    canvas.drawText(lineStr, 0f, lineIdx * sz * 1.25f, textPaint)
+                }
                 canvas.restore()
             }
             is CadBlockReference -> {
@@ -346,35 +362,14 @@ object CadExportEngine {
                     drawEntityOnCanvas(sub, doc, canvas, paint, textPaint, toX, toY, scale, invertWhiteLines, monochrome)
                 }
             }
-            is CadDimension -> {
-                val dimColor = when {
-                    monochrome -> paint.color
-                    invertWhiteLines -> Color.rgb(0, 103, 130)
-                    else -> doc.dimensionStyle.lineColorArgb
-                }
-                val origColor = paint.color
-                paint.color = dimColor
-                paint.strokeWidth = max(1f, paint.strokeWidth * 0.75f)
-                canvas.drawLine(toX(entity.p1.x), toY(entity.p1.y), toX(entity.dimLinePoint.x), toY(entity.dimLinePoint.y), paint)
-                canvas.drawLine(toX(entity.p2.x), toY(entity.p2.y), toX(entity.dimLinePoint.x), toY(entity.dimLinePoint.y), paint)
-                val valNum = GeometryEngine.computeDimensionValue(entity, doc.dimensionStyle.scaleFactor)
-                val label = entity.textOverride ?: formatDimText(entity.dimType, valNum, doc.dimensionStyle.decimalPrecision, doc.units.shortLabel)
-                textPaint.color = when {
-                    monochrome -> paint.color
-                    invertWhiteLines -> Color.rgb(178, 106, 0)
-                    else -> doc.dimensionStyle.textColorArgb
-                }
-                textPaint.textSize = max(10f, (doc.dimensionStyle.textHeight * scale).toFloat().coerceAtMost(24f))
-                canvas.drawText(label, toX(entity.dimLinePoint.x), toY(entity.dimLinePoint.y) - 4f, textPaint)
-                paint.color = origColor
-            }
+            is CadDimension -> drawRasterDimension(entity, doc, canvas, paint, textPaint, toX, toY, scale, invertWhiteLines, monochrome)
             is CadHatch -> if (entity.boundary.size >= 3) {
                 val path = Path().apply {
                     moveTo(toX(entity.boundary[0].x), toY(entity.boundary[0].y))
                     for (i in 1 until entity.boundary.size) lineTo(toX(entity.boundary[i].x), toY(entity.boundary[i].y))
                     close()
                 }
-                if (entity.solidFill) {
+                if (entity.solidFill || entity.patternName.equals("SOLID", true)) {
                     val fillPaint = Paint(paint).apply {
                         style = Paint.Style.FILL
                         alpha = 85
@@ -413,6 +408,149 @@ object CadExportEngine {
                 }
             }
         }
+    }
+
+    private fun drawRasterDimension(
+        dim: CadDimension,
+        doc: CadDocument,
+        canvas: Canvas,
+        paint: Paint,
+        textPaint: Paint,
+        toX: (Double) -> Float,
+        toY: (Double) -> Float,
+        scale: Double,
+        invertWhiteLines: Boolean,
+        monochrome: Boolean
+    ) {
+        val style = doc.dimensionStyle
+        val origColor = paint.color
+        val origStroke = paint.strokeWidth
+        val origStyle = paint.style
+
+        paint.color = when {
+            monochrome -> origColor
+            invertWhiteLines -> Color.rgb(0, 103, 130)
+            else -> style.lineColorArgb
+        }
+        paint.strokeWidth = max(1f, origStroke * 0.78f)
+        val arrowPx = (style.arrowSize * scale).toFloat().coerceIn(7f, 20f)
+        val sp1x = toX(dim.p1.x); val sp1y = toY(dim.p1.y)
+        val sp2x = toX(dim.p2.x); val sp2y = toY(dim.p2.y)
+        val sdx = toX(dim.dimLinePoint.x); val sdy = toY(dim.dimLinePoint.y)
+
+        fun drawArrow(tx: Float, ty: Float, fx: Float, fy: Float) {
+            val dx = tx - fx; val dy = ty - fy
+            val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (len < 1f) return
+            val ux = dx / len; val uy = dy / len
+            when (style.arrowheadStyle) {
+                DimArrowStyle.ARCHITECTURAL_TICK -> {
+                    val half = arrowPx * 0.5f
+                    val ax = ux - uy; val ay = uy + ux
+                    val al = hypot(ax.toDouble(), ay.toDouble()).toFloat().coerceAtLeast(1f)
+                    canvas.drawLine(tx - ax / al * half, ty - ay / al * half, tx + ax / al * half, ty + ay / al * half, paint)
+                }
+                DimArrowStyle.DOT -> {
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(tx, ty, max(2.5f, arrowPx * 0.28f), paint)
+                    paint.style = Paint.Style.STROKE
+                }
+                DimArrowStyle.OPEN -> {
+                    val wing = arrowPx * 0.36f
+                    val bx = tx - ux * arrowPx; val by = ty - uy * arrowPx
+                    canvas.drawLine(tx, ty, bx - uy * wing, by + ux * wing, paint)
+                    canvas.drawLine(tx, ty, bx + uy * wing, by - ux * wing, paint)
+                }
+                DimArrowStyle.CLOSED_FILLED -> {
+                    val wing = arrowPx * 0.35f
+                    val bx = tx - ux * arrowPx; val by = ty - uy * arrowPx
+                    val path = Path().apply {
+                        moveTo(tx, ty)
+                        lineTo(bx - uy * wing, by + ux * wing)
+                        lineTo(bx + uy * wing, by - ux * wing)
+                        close()
+                    }
+                    paint.style = Paint.Style.FILL
+                    canvas.drawPath(path, paint)
+                    paint.style = Paint.Style.STROKE
+                }
+            }
+        }
+
+        var labelX = sdx
+        var labelY = sdy - 5f
+        when (dim.dimType) {
+            DimensionType.LINEAR, DimensionType.CONTINUE, DimensionType.BASELINE -> {
+                val isHoriz = abs(dim.dimLinePoint.y - (dim.p1.y + dim.p2.y) * 0.5) >=
+                    abs(dim.dimLinePoint.x - (dim.p1.x + dim.p2.x) * 0.5)
+                val d1x = if (isHoriz) sp1x else sdx; val d1y = if (isHoriz) sdy else sp1y
+                val d2x = if (isHoriz) sp2x else sdx; val d2y = if (isHoriz) sdy else sp2y
+                canvas.drawLine(sp1x, sp1y, d1x, d1y, paint)
+                canvas.drawLine(sp2x, sp2y, d2x, d2y, paint)
+                canvas.drawLine(d1x, d1y, d2x, d2y, paint)
+                drawArrow(d1x, d1y, d2x, d2y)
+                drawArrow(d2x, d2y, d1x, d1y)
+                labelX = (d1x + d2x) * 0.5f
+                labelY = (d1y + d2y) * 0.5f - 6f
+            }
+            DimensionType.ALIGNED -> {
+                val dir = (dim.p2 - dim.p1).normalized()
+                val n = dir.perpendicular()
+                val off = (dim.dimLinePoint - dim.p1).dot(n)
+                val w1 = dim.p1 + n * off; val w2 = dim.p2 + n * off
+                val d1x = toX(w1.x); val d1y = toY(w1.y)
+                val d2x = toX(w2.x); val d2y = toY(w2.y)
+                canvas.drawLine(sp1x, sp1y, d1x, d1y, paint)
+                canvas.drawLine(sp2x, sp2y, d2x, d2y, paint)
+                canvas.drawLine(d1x, d1y, d2x, d2y, paint)
+                drawArrow(d1x, d1y, d2x, d2y)
+                drawArrow(d2x, d2y, d1x, d1y)
+                labelX = (d1x + d2x) * 0.5f
+                labelY = (d1y + d2y) * 0.5f - 6f
+            }
+            DimensionType.RADIUS, DimensionType.DIAMETER -> {
+                canvas.drawLine(sp1x, sp1y, sp2x, sp2y, paint)
+                canvas.drawLine(sp2x, sp2y, sdx, sdy, paint)
+                drawArrow(sp2x, sp2y, sp1x, sp1y)
+            }
+            DimensionType.ANGULAR, DimensionType.ARC_LENGTH -> {
+                val p3 = dim.p3 ?: dim.dimLinePoint
+                canvas.drawLine(sp1x, sp1y, sp2x, sp2y, paint)
+                canvas.drawLine(sp1x, sp1y, toX(p3.x), toY(p3.y), paint)
+            }
+            DimensionType.ORDINATE -> {
+                val elbowX = if (abs(dim.dimLinePoint.y - dim.p1.y) >= abs(dim.dimLinePoint.x - dim.p1.x)) sp1x else sdx
+                val elbowY = if (abs(dim.dimLinePoint.y - dim.p1.y) >= abs(dim.dimLinePoint.x - dim.p1.x)) sdy else sp1y
+                canvas.drawLine(sp1x, sp1y, elbowX, elbowY, paint)
+                canvas.drawLine(elbowX, elbowY, sdx, sdy, paint)
+            }
+            DimensionType.LEADER, DimensionType.MULTILEADER -> {
+                val landingX = sdx + 22f
+                canvas.drawLine(sp1x, sp1y, sdx, sdy, paint)
+                canvas.drawLine(sdx, sdy, landingX, sdy, paint)
+                drawArrow(sp1x, sp1y, sdx, sdy)
+                labelX = landingX + 4f
+                labelY = sdy + 4f
+            }
+        }
+
+        val valNum = GeometryEngine.computeDimensionValue(dim, style.scaleFactor)
+        val label = dim.textOverride ?: if (dim.dimType == DimensionType.LEADER || dim.dimType == DimensionType.MULTILEADER) {
+            dim.leaderLabel.ifEmpty { "NOTE" }
+        } else {
+            CadFormatter.formatDimText(doc, dim.dimType, valNum)
+        }
+        textPaint.color = when {
+            monochrome -> origColor
+            invertWhiteLines -> Color.rgb(178, 106, 0)
+            else -> style.textColorArgb
+        }
+        textPaint.textSize = max(11f, (style.textHeight * scale).toFloat().coerceAtMost(24f))
+        canvas.drawText(label, labelX, labelY, textPaint)
+
+        paint.color = origColor
+        paint.strokeWidth = origStroke
+        paint.style = origStyle
     }
 
     fun formatDimText(type: DimensionType, value: Double, precision: Int, units: String): String =

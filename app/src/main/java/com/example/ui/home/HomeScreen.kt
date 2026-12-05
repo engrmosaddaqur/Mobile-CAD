@@ -29,11 +29,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Architecture
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
@@ -54,10 +57,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.cad.io.CadTemplatePreset
 import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadUnits
 import com.example.data.RecentDrawingEntity
@@ -89,12 +96,21 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class HomeSortOrder(val label: String) {
+    RECENT("Recent"),
+    NAME("Name"),
+    ENTITIES("Entities"),
+    FORMAT("Format")
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     recentDrawings: List<RecentDrawingEntity>,
     pendingRecovery: RecentDrawingEntity?,
+    backupIds: Set<String> = emptySet(),
     importError: Pair<String, String>?,
+    statusMessage: String? = null,
     isBusy: Boolean = false,
     defaultUnits: CadUnits,
     computerModeEnabled: Boolean = false,
@@ -102,37 +118,57 @@ fun HomeScreen(
     onNewDrawing: () -> Unit,
     onNewDwgDrawing: () -> Unit = onNewDrawing,
     onOpenDrawingPicker: () -> Unit,
-    onCreateProject: (name: String, projectGroup: String, units: CadUnits, format: CadSourceFormat) -> Unit,
+    onCreateProject: (name: String, projectGroup: String, units: CadUnits, format: CadSourceFormat, template: CadTemplatePreset) -> Unit,
     onOpenRecent: (id: String, recoverAutosave: Boolean) -> Unit,
     onDiscardRecovery: (id: String) -> Unit,
     onRenameDrawing: (id: String, newName: String) -> Unit,
+    onDuplicateDrawing: (id: String) -> Unit = {},
+    onRestoreBackup: (id: String) -> Unit = {},
     onDeleteDrawing: (id: String) -> Unit,
     onNavigateSettings: () -> Unit,
     onNavigateHelp: () -> Unit,
-    onDismissImportError: () -> Unit
+    onDismissImportError: () -> Unit,
+    onDismissStatusMessage: () -> Unit = {}
 ) {
     var showCreateProjectDialog by remember { mutableStateOf(false) }
     var showBrowseFilesDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<RecentDrawingEntity?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedProjectFilter by remember { mutableStateOf<String?>(null) }
+    var sortOrder by remember { mutableStateOf(HomeSortOrder.RECENT) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(statusMessage) {
+        if (!statusMessage.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(statusMessage)
+            onDismissStatusMessage()
+        }
+    }
 
     val projectGroups = remember(recentDrawings) {
         recentDrawings.map { it.projectGroup }.distinct()
     }
 
-    val filteredDrawings = remember(recentDrawings, searchQuery, selectedProjectFilter) {
-        recentDrawings.filter { item ->
+    val filteredDrawings = remember(recentDrawings, searchQuery, selectedProjectFilter, sortOrder) {
+        val base = recentDrawings.filter { item ->
             val matchesQuery = searchQuery.isBlank() ||
                 item.name.contains(searchQuery, ignoreCase = true) ||
-                item.projectGroup.contains(searchQuery, ignoreCase = true)
+                item.projectGroup.contains(searchQuery, ignoreCase = true) ||
+                item.format.contains(searchQuery, ignoreCase = true)
             val matchesProject = selectedProjectFilter == null || item.projectGroup == selectedProjectFilter
             matchesQuery && matchesProject
+        }
+        when (sortOrder) {
+            HomeSortOrder.RECENT -> base.sortedByDescending { it.lastModifiedMs }
+            HomeSortOrder.NAME -> base.sortedBy { it.name.lowercase() }
+            HomeSortOrder.ENTITIES -> base.sortedByDescending { it.entityCount }
+            HomeSortOrder.FORMAT -> base.sortedWith(compareBy<RecentDrawingEntity> { it.format }.thenByDescending { it.lastModifiedMs })
         }
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -143,7 +179,8 @@ fun HomeScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 960.dp)
-                    .align(Alignment.TopCenter),
+                    .align(Alignment.TopCenter)
+                    .testTag("home_scroll_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -417,7 +454,7 @@ fun HomeScreen(
                 }
             }
 
-            // 4. Recent Drawings Section + Project Filter
+            // 4. Recent Drawings Section + Search, Sort & Project Filter
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -435,6 +472,35 @@ fun HomeScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        placeholder = { Text("Search drawings, folders, or format...") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_search_input")
+                    )
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(HomeSortOrder.entries) { order ->
+                            FilterChip(
+                                selected = sortOrder == order,
+                                onClick = { sortOrder = order },
+                                label = { Text("Sort: ${order.label}") },
+                                modifier = Modifier.testTag("home_sort_${order.name.lowercase()}")
+                            )
+                        }
                     }
 
                     if (projectGroups.size > 1) {
@@ -497,7 +563,10 @@ fun HomeScreen(
                 items(filteredDrawings, key = { it.id }) { item ->
                     RecentDrawingCard(
                         item = item,
+                        hasBackup = item.id in backupIds,
                         onOpen = { onOpenRecent(item.id, false) },
+                        onDuplicate = { onDuplicateDrawing(item.id) },
+                        onRestoreBackup = { onRestoreBackup(item.id) },
                         onRename = { renameTarget = item },
                         onDelete = { onDeleteDrawing(item.id) }
                     )
@@ -544,9 +613,9 @@ fun HomeScreen(
         CreateProjectDialog(
             defaultUnits = defaultUnits,
             onDismiss = { showCreateProjectDialog = false },
-            onCreate = { name, group, units, format ->
+            onCreate = { name, group, units, format, template ->
                 showCreateProjectDialog = false
-                onCreateProject(name, group, units, format)
+                onCreateProject(name, group, units, format, template)
             }
         )
     }
@@ -662,7 +731,10 @@ private fun HomeActionTile(
 @Composable
 private fun RecentDrawingCard(
     item: RecentDrawingEntity,
+    hasBackup: Boolean,
     onOpen: () -> Unit,
+    onDuplicate: () -> Unit,
+    onRestoreBackup: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -711,7 +783,7 @@ private fun RecentDrawingCard(
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = item.name,
                         style = MaterialTheme.typography.titleMedium,
@@ -730,6 +802,19 @@ private fun RecentDrawingCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
+                    if (hasBackup) {
+                        Surface(
+                            color = CadAmber.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "BAK",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CadAmber,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -746,10 +831,33 @@ private fun RecentDrawingCard(
                 )
             }
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("drawing_menu_${item.id}")
+                ) {
                     Icon(Icons.Default.MoreVert, contentDescription = "Drawing options")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Duplicate") },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                        modifier = Modifier.testTag("drawing_duplicate_${item.id}"),
+                        onClick = {
+                            menuExpanded = false
+                            onDuplicate()
+                        }
+                    )
+                    if (hasBackup) {
+                        DropdownMenuItem(
+                            text = { Text("Restore Backup (.bak)") },
+                            leadingIcon = { Icon(Icons.Default.History, null) },
+                            modifier = Modifier.testTag("drawing_restore_bak_${item.id}"),
+                            onClick = {
+                                menuExpanded = false
+                                onRestoreBackup()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Rename") },
                         leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
@@ -776,12 +884,13 @@ private fun RecentDrawingCard(
 private fun CreateProjectDialog(
     defaultUnits: CadUnits,
     onDismiss: () -> Unit,
-    onCreate: (String, String, CadUnits, CadSourceFormat) -> Unit
+    onCreate: (String, String, CadUnits, CadSourceFormat, CadTemplatePreset) -> Unit
 ) {
     var name by remember { mutableStateOf("Project_Plan_01") }
     var group by remember { mutableStateOf("Engineering Projects") }
     var units by remember { mutableStateOf(defaultUnits) }
     var format by remember { mutableStateOf(CadSourceFormat.DWG) }
+    var template by remember { mutableStateOf(CadTemplatePreset.BLANK) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -801,6 +910,27 @@ private fun CreateProjectDialog(
                     label = { Text("Project Folder / Group") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
+                )
+                Text("Engineering Template", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(CadTemplatePreset.entries) { preset ->
+                        FilterChip(
+                            selected = template == preset,
+                            onClick = {
+                                template = preset
+                                if (preset == CadTemplatePreset.STUDIO_FLOOR_PLAN) units = CadUnits.CENTIMETERS
+                                else if (preset == CadTemplatePreset.STEEL_PORTAL_FRAME) units = CadUnits.CENTIMETERS
+                                else if (preset != CadTemplatePreset.BLANK) units = CadUnits.MILLIMETERS
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("create_template_${preset.id}")
+                        )
+                    }
+                }
+                Text(
+                    template.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text("Drawing Format", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -827,7 +957,7 @@ private fun CreateProjectDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(name, group, units, format) },
+                onClick = { onCreate(name, group, units, format, template) },
                 modifier = Modifier.testTag("confirm_create_project_btn")
             ) { Text("Create & Open") }
         },

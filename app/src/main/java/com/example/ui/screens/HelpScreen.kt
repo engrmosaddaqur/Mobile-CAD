@@ -51,14 +51,13 @@ fun HelpScreen(onNavigateBack: () -> Unit) {
         ) {
             item {
                 HelpCard(
-                    title = "1. Touch & Mouse Navigation",
+                    title = "1. Touch Loupe, Grips & Mouse Navigation",
                     body = """
-                        • Two-finger pinch: Smoothly zoom anchored under your fingers.
-                        • Two-finger drag: Pan the drawing canvas at any time without switching tools.
-                        • Single-finger Pan: Tap the Hand (Pan) icon in the top-right floating pill.
-                        • Double-tap canvas: Instantly Zoom to Drawing Extents.
-                        • Selection Box: Drag Left-to-Right (Blue) for Window selection (strictly inside); drag Right-to-Left (Green) for Crossing selection.
-                        • Mouse support: Scroll wheel zooms at cursor; Middle-mouse drag pans immediately.
+                        • Two-finger pinch & pan: Smoothly zoom anchored under your fingers and pan without switching tools.
+                        • Precision Touch Loupe & Dynamic Input HUD: While drafting or dragging a vertex grip, look at the zoomed magnifier reticle above your finger and tap the floating coordinate pill to enter exact Polar (Distance < Angle) or Delta values.
+                        • Grip Quick Menu: Tap a cyan endpoint/midpoint grip to cycle Stretch, Move, Copy, Rotate, or Erase directly at the vertex.
+                        • Selection Box: Drag Left-to-Right (Blue) for Window selection; Right-to-Left (Green) for Crossing selection.
+                        • Double-tap canvas: Fit drawing extents; Mouse wheel zooms at cursor and middle-drag pans.
                     """.trimIndent()
                 )
             }
@@ -87,12 +86,21 @@ fun HelpScreen(onNavigateBack: () -> Unit) {
             }
             item {
                 HelpCard(
-                    title = "4. File Compatibility & Export",
+                    title = "4. Plotting, Engineering Scales & System Printing",
                     body = """
-                        • .CADMASTER: Lossless native Mobile CAD archive preserving hatches, multilines, MText, blocks, layers, layouts, and dim styles.
-                        • DXF (AC1024): Full read/write support preserving layers, ACI colors, line types, blocks, units, hatches, multilines, and dimensions.
-                        • DWG: Built-in binary R13–R2025 reader (AC1012–AC1018, AC1024–AC1032), R2000 binary DWG writer for creating/saving/exporting .dwg files, plus DXF-wrapped DWG support and optional native LibreDWG JNI bridge.
-                        • Export: Export vector PDF (with Paper Space title block), layered SVG, CAD DWG / DXF, or high-resolution PNG / JPG.
+                        • Plot Preview (PRE): Inspect layout sheets in Color or Monochrome, toggle White Paper / Blueprint, fit extents, and tap Print to send vector PDF output directly to Android System Print or Save-as-PDF.
+                        • Export Options: Choose A4/A3/Letter/ANSI-D/ARCH-D paper sizes, Portrait/Landscape, and fixed engineering plot scales (Fit, 1:1, 1:10, 1:20, 1:50, 1:100, 1:200).
+                        • Title Blocks: Edit active layout Title, Drawing No., and Author in the Layout tab to stamp exported PDF, SVG, and raster sheets automatically.
+                    """.trimIndent()
+                )
+            }
+            item {
+                HelpCard(
+                    title = "5. Offline Storage, Templates & Backup Recovery",
+                    body = """
+                        • Lossless .CADMASTER Sidecar: Every local save writes both interchangeable DXF/DWG and a lossless .cadmaster snapshot so hatches, multilines, associative dimensions, layouts, and blocks reload identically offline.
+                        • Engineering Templates: Use 'Create New Project' on Home to start from Blank, Architectural Floor Plan, 16-Tooth Spur Gear, Steel Portal Frame, or Railway 1:9 Turnout.
+                        • Duplicate & .BAK Rollback: Every save archives the previous snapshot (.bak) locally. Tap the 3-dot menu on any recent drawing card to Duplicate or Restore Backup (.bak).
                     """.trimIndent()
                 )
             }

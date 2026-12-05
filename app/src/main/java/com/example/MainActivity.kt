@@ -43,7 +43,9 @@ class MainActivity : ComponentActivity() {
             val prefs by homeViewModel.preferences.collectAsStateWithLifecycle()
             val recentDrawings by homeViewModel.recentDrawings.collectAsStateWithLifecycle()
             val pendingRecovery by homeViewModel.pendingRecovery.collectAsStateWithLifecycle()
+            val backupIds by homeViewModel.backupIds.collectAsStateWithLifecycle()
             val importError by homeViewModel.importError.collectAsStateWithLifecycle()
+            val statusMessage by homeViewModel.statusMessage.collectAsStateWithLifecycle()
             val isHomeBusy by homeViewModel.isBusy.collectAsStateWithLifecycle()
 
             val navController = rememberNavController()
@@ -77,7 +79,9 @@ class MainActivity : ComponentActivity() {
                         HomeScreen(
                             recentDrawings = recentDrawings,
                             pendingRecovery = pendingRecovery,
+                            backupIds = backupIds,
                             importError = importError,
+                            statusMessage = statusMessage,
                             isBusy = isHomeBusy,
                             defaultUnits = prefs.defaultUnits,
                             computerModeEnabled = prefs.computerModeEnabled,
@@ -105,8 +109,8 @@ class MainActivity : ComponentActivity() {
                             onOpenDrawingPicker = {
                                 openFileLauncher.launch(arrayOf("*/*"))
                             },
-                            onCreateProject = { name, group, units, format ->
-                                homeViewModel.createNewDrawing(name, group, units, format) { id ->
+                            onCreateProject = { name, group, units, format, template ->
+                                homeViewModel.createNewDrawing(name, group, units, format, template) { id ->
                                     navController.navigate("workspace/$id?recover=false")
                                 }
                             },
@@ -115,10 +119,13 @@ class MainActivity : ComponentActivity() {
                             },
                             onDiscardRecovery = homeViewModel::discardRecovery,
                             onRenameDrawing = homeViewModel::renameDrawing,
+                            onDuplicateDrawing = homeViewModel::duplicateDrawing,
+                            onRestoreBackup = homeViewModel::restoreBackup,
                             onDeleteDrawing = homeViewModel::deleteDrawing,
                             onNavigateSettings = { navController.navigate(ROUTE_SETTINGS) },
                             onNavigateHelp = { navController.navigate(ROUTE_HELP) },
-                            onDismissImportError = homeViewModel::dismissImportError
+                            onDismissImportError = homeViewModel::dismissImportError,
+                            onDismissStatusMessage = homeViewModel::dismissStatusMessage
                         )
                     }
 

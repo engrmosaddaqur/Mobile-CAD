@@ -509,7 +509,7 @@ object DesktopRenderer {
                 if (entity.solidFill || entity.patternName.equals("SOLID", ignoreCase = true)) {
                     g2.color = Color(c.red, c.green, c.blue, (alpha * 0.30).toInt().coerceIn(20, 220))
                     g2.fill(poly)
-                } else {
+                } else if (screenExtentPx >= 14.0 || selected) {
                     g2.color = Color(c.red, c.green, c.blue, (alpha * 0.72).toInt().coerceIn(25, 230))
                     g2.stroke = BasicStroke(max(0.9f, strokePx * 0.6f))
                     for ((hs, he) in GeometryOperations.generateHatchLines(entity, maxLines = 180)) {
@@ -804,14 +804,19 @@ object DesktopRenderer {
                 plotPreviewOnly = !config.includeGrid
             )
             if (config.includeTitleBlock) {
+                val layout = doc.activeLayout
+                val heading = layout.titleBlockTitle.ifBlank { doc.name }
+                val dwgNo = layout.titleBlockDrawingNo.ifBlank { "DWG-001" }
+                val author = layout.titleBlockAuthor.ifBlank { "Mobile CAD" }
                 g2.color = if (config.isWhiteBackground) Color(30, 41, 59) else Color(0, 229, 255)
                 g2.stroke = BasicStroke(2f)
                 g2.drawRect(24, 24, widthPx - 48, heightPx - 48)
-                g2.drawRect(widthPx - 360, heightPx - 80, 336, 56)
-                g2.font = Font(Font.MONOSPACED, Font.BOLD, 14)
-                g2.drawString("${doc.name} | ${doc.activeLayout.name}", widthPx - 346, heightPx - 54)
-                g2.font = Font(Font.MONOSPACED, Font.PLAIN, 12)
-                g2.drawString("Mobile CAD | ${doc.units.shortLabel} | ${plotEntities.size} entities", widthPx - 346, heightPx - 34)
+                g2.drawRect(widthPx - 410, heightPx - 86, 386, 62)
+                g2.drawLine(widthPx - 410, heightPx - 56, widthPx - 24, heightPx - 56)
+                g2.font = Font(Font.MONOSPACED, Font.BOLD, 13)
+                g2.drawString("$heading | $dwgNo | ${layout.name}", widthPx - 396, heightPx - 64)
+                g2.font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+                g2.drawString("$author • ${config.plotScale.label} • ${doc.units.shortLabel} • ${plotEntities.size} objs", widthPx - 396, heightPx - 36)
             }
         } finally {
             g2.dispose()

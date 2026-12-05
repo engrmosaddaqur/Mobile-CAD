@@ -118,6 +118,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -1154,14 +1155,23 @@ fun CadWorkspaceScreen(
             if (state.showPlotPreview) {
                 PlotPreviewOverlay(
                     state = state,
-                    onExportPdf = {
+                    initialConfig = lastExportConfig,
+                    onExportPdf = { mono, whitePaper ->
                         viewModel.setPlotPreview(false)
-                        lastExportConfig = lastExportConfig.copy(format = ExportFormat.PDF)
+                        lastExportConfig = lastExportConfig.copy(
+                            format = ExportFormat.PDF,
+                            backgroundMode = if (whitePaper) com.example.cad.io.ExportBackgroundMode.WHITE_PAPER else com.example.cad.io.ExportBackgroundMode.DARK_BLUEPRINT,
+                            colorMode = if (mono) com.example.cad.io.ExportColorMode.MONOCHROME else com.example.cad.io.ExportColorMode.COLOR
+                        )
                         showExportDialog = true
                     },
-                    onExportPng = {
+                    onExportPng = { mono, whitePaper ->
                         viewModel.setPlotPreview(false)
-                        lastExportConfig = lastExportConfig.copy(format = ExportFormat.PNG)
+                        lastExportConfig = lastExportConfig.copy(
+                            format = ExportFormat.PNG,
+                            backgroundMode = if (whitePaper) com.example.cad.io.ExportBackgroundMode.WHITE_PAPER else com.example.cad.io.ExportBackgroundMode.DARK_BLUEPRINT,
+                            colorMode = if (mono) com.example.cad.io.ExportColorMode.MONOCHROME else com.example.cad.io.ExportColorMode.COLOR
+                        )
                         showExportDialog = true
                     },
                     onClose = { viewModel.setPlotPreview(false) }
@@ -2126,15 +2136,27 @@ private fun StatusPill(label: String, active: Boolean, tag: String, onClick: () 
 @Composable
 private fun PlotPreviewOverlay(
     state: CadWorkspaceUiState,
-    onExportPdf: () -> Unit,
-    onExportPng: () -> Unit,
+    initialConfig: ExportConfig,
+    onExportPdf: (monochrome: Boolean, whitePaper: Boolean) -> Unit,
+    onExportPng: (monochrome: Boolean, whitePaper: Boolean) -> Unit,
     onClose: () -> Unit
 ) {
-    var whitePaper by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    var whitePaper by remember { mutableStateOf(initialConfig.isWhiteBackground) }
+    var monochrome by remember { mutableStateOf(initialConfig.isMonochrome) }
+    var fittedForSize by remember(state.document.id) { mutableStateOf<Pair<Int, Int>?>(null) }
     var previewViewport by remember(state.document.id) {
         val bounds = state.spatialIndex?.totalBounds
             ?: GeometryEngine.boundsOfAll(state.document.entities, state.document.blocks)
         mutableStateOf(state.viewport.zoomToBounds(bounds, paddingRatio = 0.85))
+    }
+
+    val displayedDoc = remember(state.document, monochrome, whitePaper) {
+        if (!monochrome) state.document
+        else {
+            val ink = if (whitePaper) 0xFF101923.toInt() else 0xFFECF2F8.toInt()
+            state.document.copy(entities = state.document.entities.map { it.copyCommon(colorArgb = ink) })
+        }
     }
 
     Box(
@@ -2147,13 +2169,17 @@ private fun PlotPreviewOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { sz ->
-                    if (sz.width > 10 && sz.height > 10) {
+                    val pair = sz.width to sz.height
+                    if (sz.width > 10 && sz.height > 10 && fittedForSize != pair) {
                         val bounds = state.spatialIndex?.totalBounds
                             ?: GeometryEngine.boundsOfAll(state.document.entities, state.document.blocks)
                         previewViewport = previewViewport.copy(
                             viewWidthPx = sz.width.toFloat(),
                             viewHeightPx = sz.height.toFloat()
-                        ).zoomToBounds(bounds, paddingRatio = 0.86)
+                        ).let { vp ->
+                            if (fittedForSize == null) vp.zoomToBounds(bounds, paddingRatio = 0.86) else vp
+                        }
+                        fittedForSize = pair
                     }
                 }
                 .pointerInput(Unit) {
@@ -2170,7 +2196,7 @@ private fun PlotPreviewOverlay(
                 }
         ) {
             renderScene(
-                doc = state.document,
+                doc = displayedDoc,
                 viewport = previewViewport,
                 snapSettings = state.snapSettings.copy(gridVisible = false),
                 bgTheme = if (whitePaper) CanvasBackgroundTheme.PAPER_WHITE else CanvasBackgroundTheme.BLUEPRINT_NAVY,
@@ -2216,30 +2242,65 @@ private fun PlotPreviewOverlay(
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 18.dp)
+                .padding(horizontal = 12.dp, vertical = 18.dp)
                 .border(1.dp, CadCyan.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                TextButton(onClick = {
-                    val bounds = state.spatialIndex?.totalBounds
-                        ?: GeometryEngine.boundsOfAll(state.document.entities, state.document.blocks)
-                    previewViewport = previewViewport.zoomToBounds(bounds, paddingRatio = 0.86)
-                }) {
+                TextButton(
+                    onClick = {
+                        val bounds = state.spatialIndex?.totalBounds
+                            ?: GeometryEngine.boundsOfAll(state.document.entities, state.document.blocks)
+                        previewViewport = previewViewport.zoomToBounds(bounds, paddingRatio = 0.86)
+                    },
+                    modifier = Modifier.testTag("plot_preview_fit_btn")
+                ) {
                     Icon(Icons.Default.FitScreen, null, tint = CadCyan, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Fit", color = CadCyan)
                 }
-                TextButton(onClick = { whitePaper = !whitePaper }) {
-                    Text(if (whitePaper) "Paper: White" else "Blueprint", color = Color(0xFFECF2F8))
+                TextButton(
+                    onClick = { whitePaper = !whitePaper },
+                    modifier = Modifier.testTag("plot_preview_paper_btn")
+                ) {
+                    Text(if (whitePaper) "Paper" else "Blueprint", color = Color(0xFFECF2F8))
                 }
-                TextButton(onClick = onExportPdf) {
+                TextButton(
+                    onClick = { monochrome = !monochrome },
+                    modifier = Modifier.testTag("plot_preview_mono_btn")
+                ) {
+                    Text(if (monochrome) "Mono" else "Color", color = if (monochrome) CadEmerald else Color(0xFFECF2F8))
+                }
+                TextButton(
+                    onClick = {
+                        val cfg = initialConfig.copy(
+                            format = ExportFormat.PDF,
+                            backgroundMode = if (whitePaper) com.example.cad.io.ExportBackgroundMode.WHITE_PAPER else com.example.cad.io.ExportBackgroundMode.DARK_BLUEPRINT,
+                            colorMode = if (monochrome) com.example.cad.io.ExportColorMode.MONOCHROME else com.example.cad.io.ExportColorMode.COLOR
+                        )
+                        com.example.cad.io.CadPrintHelper.printDrawing(context, state.document, cfg)
+                    },
+                    modifier = Modifier.testTag("plot_preview_print_btn")
+                ) {
+                    Icon(Icons.Default.Print, null, tint = CadEmerald, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Print", color = CadEmerald)
+                }
+                TextButton(
+                    onClick = { onExportPdf(monochrome, whitePaper) },
+                    modifier = Modifier.testTag("plot_preview_pdf_btn")
+                ) {
                     Text("PDF", color = CadAmber)
                 }
-                TextButton(onClick = onExportPng) {
+                TextButton(
+                    onClick = { onExportPng(monochrome, whitePaper) },
+                    modifier = Modifier.testTag("plot_preview_png_btn")
+                ) {
                     Text("PNG", color = CadAmber)
                 }
             }

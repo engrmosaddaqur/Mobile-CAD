@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -42,7 +43,6 @@ import androidx.compose.material.icons.filled.Hexagon
 import androidx.compose.material.icons.filled.JoinFull
 import androidx.compose.material.icons.filled.LinearScale
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Polyline
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -558,7 +558,7 @@ private fun drawToolIcon(tool: DrawTool): ImageVector = when (tool) {
     DrawTool.ELLIPSE -> Icons.Default.AddCircleOutline
     DrawTool.SPLINE -> Icons.Default.Gesture
     DrawTool.TEXT -> Icons.Default.TextFields
-    DrawTool.MTEXT -> Icons.Default.Notes
+    DrawTool.MTEXT -> Icons.AutoMirrored.Filled.Notes
     DrawTool.POINT -> Icons.Default.MyLocation
     DrawTool.RAY -> Icons.AutoMirrored.Filled.CallMade
     DrawTool.XLINE -> Icons.Default.Timeline

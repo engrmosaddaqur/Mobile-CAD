@@ -1,5 +1,7 @@
 package com.example.cad.io
 
+import java.util.Locale
+
 enum class ExportFormat(val extension: String, val mimeType: String, val label: String) {
     CADMASTER("cadmaster", "application/octet-stream", "Mobile CAD Native (.cadmaster)"),
     PDF("pdf", "application/pdf", "Vector PDF"),
@@ -40,6 +42,16 @@ enum class ExportResolutionPreset(val label: String, val shortLabel: String, val
     ULTRA_4K("Ultra 4K (3840×2160)", "4K 3840px", 3840, 2160)
 }
 
+enum class ExportScalePreset(val label: String, val denominator: Double?) {
+    FIT("Fit to Sheet", null),
+    SCALE_1_1("1:1", 1.0),
+    SCALE_1_10("1:10", 10.0),
+    SCALE_1_20("1:20", 20.0),
+    SCALE_1_50("1:50", 50.0),
+    SCALE_1_100("1:100", 100.0),
+    SCALE_1_200("1:200", 200.0)
+}
+
 data class ExportConfig(
     val format: ExportFormat = ExportFormat.PDF,
     val paperSize: ExportPaperSize = ExportPaperSize.A4,
@@ -47,6 +59,7 @@ data class ExportConfig(
     val backgroundMode: ExportBackgroundMode = ExportBackgroundMode.WHITE_PAPER,
     val colorMode: ExportColorMode = ExportColorMode.COLOR,
     val resolutionPreset: ExportResolutionPreset = ExportResolutionPreset.HIGH,
+    val plotScale: ExportScalePreset = ExportScalePreset.FIT,
     val includeTitleBlock: Boolean = true,
     val plottableLayersOnly: Boolean = true,
     val includeGrid: Boolean = false
@@ -66,9 +79,35 @@ data class ExportConfig(
     fun effectiveRasterHeightPx(): Int =
         if (orientation == ExportOrientation.LANDSCAPE) resolutionPreset.shortEdgePx else resolutionPreset.longEdgePx
 
+    /**
+     * Computes points-per-world-unit for PDF output (1 mm = 72 / 25.4 pt).
+     * When [plotScale] is FIT or the scaled drawing exceeds the printable sheet, falls back to fit-to-sheet.
+     */
+    fun computePdfScaleAndDescription(
+        availWidthPt: Double,
+        availHeightPt: Double,
+        boundsWidthWorld: Double,
+        boundsHeightWorld: Double,
+        unitMmFactor: Double
+    ): Pair<Double, String> {
+        val bw = boundsWidthWorld.coerceAtLeast(1e-3)
+        val bh = boundsHeightWorld.coerceAtLeast(1e-3)
+        val fitScale = minOf(availWidthPt / bw, availHeightPt / bh)
+        val denom = plotScale.denominator ?: return fitScale to "Fit"
+        val ptsPerMm = 72.0 / 25.4
+        val exactScale = (unitMmFactor / denom) * ptsPerMm
+        val fits = bw * exactScale <= availWidthPt * 1.02 && bh * exactScale <= availHeightPt * 1.02
+        return if (exactScale > 1e-6 && fits) {
+            exactScale to plotScale.label
+        } else {
+            val ratio = (1.0 / (fitScale / ptsPerMm / unitMmFactor.coerceAtLeast(1e-6))).coerceAtLeast(0.01)
+            fitScale to String.format(Locale.US, "Fit (~1:%.1f)", ratio)
+        }
+    }
+
     fun summaryDescription(): String = when (format) {
         ExportFormat.CADMASTER -> "Mobile CAD Native Lossless Project (.cadmaster)"
-        ExportFormat.PDF -> "${paperSize.shortName} ${orientation.label} • ${backgroundMode.label} • ${colorMode.label}"
+        ExportFormat.PDF -> "${paperSize.shortName} ${orientation.label} • ${plotScale.label} • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.SVG -> "Vector SVG • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.PNG, ExportFormat.JPG -> "${effectiveRasterWidthPx()}×${effectiveRasterHeightPx()} px • ${backgroundMode.label} • ${colorMode.label}"
         ExportFormat.DXF -> "AutoCAD ASCII DXF (AC1024) • All layers & blocks"

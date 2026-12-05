@@ -9,6 +9,7 @@ import com.example.cad.io.ExportFormat
 import com.example.cad.io.ExportOrientation
 import com.example.cad.io.ExportPaperSize
 import com.example.cad.io.ExportResolutionPreset
+import com.example.cad.io.ExportScalePreset
 import com.example.cad.model.AciColors
 import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadDocument
@@ -48,6 +49,8 @@ import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.print.Printable
+import java.awt.print.PrinterJob
 import java.io.File
 import javax.swing.BorderFactory
 import javax.swing.Box
@@ -1011,10 +1014,17 @@ object DesktopDialogs {
         val dlg = JDialog(owner, "Plot / Print Full-Screen Preview — ${doc.name}", true)
         dlg.layout = BorderLayout()
         var paperWhite = true
+        var monochrome = false
         var viewport = DesktopViewport(viewWidthPx = 1200.0, viewHeightPx = 800.0).zoomToBounds(
             GeometryEngine.boundsOfAll(doc.entities, doc.blocks),
             0.88
         )
+
+        fun plotDocForStyle(): CadDocument {
+            if (!monochrome) return doc
+            val ink = if (paperWhite) 0xFF101923.toInt() else 0xFFECF2F8.toInt()
+            return doc.copy(entities = doc.entities.map { it.copyCommon(colorArgb = ink) })
+        }
 
         val previewCanvas = object : JPanel() {
             var dragLast: Point? = null
@@ -1045,7 +1055,7 @@ object DesktopDialogs {
                 val theme = if (paperWhite) CanvasBackgroundTheme.PAPER_WHITE else CanvasBackgroundTheme.BLUEPRINT_NAVY
                 DesktopRenderer.renderScene(
                     g2 = g2,
-                    doc = doc,
+                    doc = plotDocForStyle(),
                     viewport = viewport,
                     snapSettings = SnapSettings(gridVisible = false),
                     bgTheme = theme,
@@ -1060,18 +1070,78 @@ object DesktopDialogs {
 
         val bar = JPanel(FlowLayout(FlowLayout.LEFT, 8, 6)).apply {
             DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
-            val sheetLabel = DesktopTheme.label("PLOT PREVIEW (Printable Layers Only) — ${doc.name}", bold = true).apply {
+            val sheetLabel = DesktopTheme.label("PLOT PREVIEW — ${doc.name}", bold = true).apply {
                 foreground = DesktopTheme.ACCENT_CYAN
             }
             add(sheetLabel)
-            add(Box.createHorizontalStrut(16))
-            add(DesktopTheme.button("Toggle Paper / Blueprint").apply {
+            add(Box.createHorizontalStrut(12))
+            add(DesktopTheme.button("Paper / Blueprint").apply {
                 addActionListener { paperWhite = !paperWhite; previewCanvas.repaint() }
             })
+            val monoBtn = DesktopTheme.button("Style: Color")
+            monoBtn.addActionListener {
+                monochrome = !monochrome
+                monoBtn.text = if (monochrome) "Style: Mono" else "Style: Color"
+                previewCanvas.repaint()
+            }
+            add(monoBtn)
             add(DesktopTheme.button("Fit Sheet").apply {
                 addActionListener {
                     viewport = viewport.zoomToBounds(GeometryEngine.boundsOfAll(doc.entities, doc.blocks), 0.88)
                     previewCanvas.repaint()
+                }
+            })
+            add(DesktopTheme.button("Print...", accent = true).apply {
+                addActionListener {
+                    val job = PrinterJob.getPrinterJob()
+                    job.jobName = "Mobile CAD - ${doc.name}"
+                    job.setPrintable { graphics, pageFormat, pageIndex ->
+                        if (pageIndex > 0) return@setPrintable Printable.NO_SUCH_PAGE
+                        val g2 = graphics as Graphics2D
+                        g2.translate(pageFormat.imageableX, pageFormat.imageableY)
+                        val w = pageFormat.imageableWidth.coerceAtLeast(100.0)
+                        val h = pageFormat.imageableHeight.coerceAtLeast(100.0)
+                        val vp = DesktopViewport(viewWidthPx = w, viewHeightPx = h).zoomToBounds(
+                            GeometryEngine.boundsOfAll(doc.entities, doc.blocks), 0.88
+                        )
+                        DesktopRenderer.renderScene(
+                            g2 = g2,
+                            doc = plotDocForStyle(),
+                            viewport = vp,
+                            snapSettings = SnapSettings(gridVisible = false),
+                            bgTheme = CanvasBackgroundTheme.PAPER_WHITE,
+                            cursorWorld = null,
+                            snapResult = null,
+                            preview = PreviewGeometry(),
+                            spatialIndex = null,
+                            plotPreviewOnly = true
+                        )
+                        Printable.PAGE_EXISTS
+                    }
+                    if (job.printDialog()) {
+                        runCatching { job.print() }.onFailure { err ->
+                            JOptionPane.showMessageDialog(dlg, "Print failed:\n${err.message}", "Print Error", JOptionPane.ERROR_MESSAGE)
+                        }
+                    }
+                }
+            })
+            add(DesktopTheme.button("Export PDF", accent = true).apply {
+                addActionListener {
+                    val fc = JFileChooser().apply {
+                        selectedFile = File("${doc.name}_plot.pdf")
+                        fileFilter = FileNameExtensionFilter("Vector PDF (*.pdf)", "pdf")
+                    }
+                    if (fc.showSaveDialog(dlg) == JFileChooser.APPROVE_OPTION) {
+                        var f = fc.selectedFile
+                        if (!f.name.endsWith(".pdf", true)) f = File(f.parentFile, "${f.name}.pdf")
+                        val cfg = ExportConfig(
+                            format = ExportFormat.PDF,
+                            backgroundMode = if (paperWhite) ExportBackgroundMode.WHITE_PAPER else ExportBackgroundMode.DARK_BLUEPRINT,
+                            colorMode = if (monochrome) ExportColorMode.MONOCHROME else ExportColorMode.COLOR
+                        )
+                        DesktopRenderer.exportDocument(doc, f, cfg)
+                        JOptionPane.showMessageDialog(dlg, "Exported PDF:\n${f.absolutePath}")
+                    }
                 }
             })
             add(DesktopTheme.button("Export PNG", accent = true).apply {
@@ -1083,7 +1153,15 @@ object DesktopDialogs {
                     if (fc.showSaveDialog(dlg) == JFileChooser.APPROVE_OPTION) {
                         var f = fc.selectedFile
                         if (!f.name.endsWith(".png", true)) f = File(f.parentFile, "${f.name}.png")
-                        DesktopRenderer.exportPng(doc, f, whiteBg = paperWhite)
+                        DesktopRenderer.exportPng(
+                            doc,
+                            f,
+                            ExportConfig(
+                                format = ExportFormat.PNG,
+                                backgroundMode = if (paperWhite) ExportBackgroundMode.WHITE_PAPER else ExportBackgroundMode.DARK_BLUEPRINT,
+                                colorMode = if (monochrome) ExportColorMode.MONOCHROME else ExportColorMode.COLOR
+                            )
+                        )
                         JOptionPane.showMessageDialog(dlg, "Exported PNG:\n${f.absolutePath}")
                     }
                 }
@@ -1097,7 +1175,15 @@ object DesktopDialogs {
                     if (fc.showSaveDialog(dlg) == JFileChooser.APPROVE_OPTION) {
                         var f = fc.selectedFile
                         if (!f.name.endsWith(".svg", true)) f = File(f.parentFile, "${f.name}.svg")
-                        DesktopRenderer.exportSvg(doc, f)
+                        DesktopRenderer.exportDocument(
+                            doc,
+                            f,
+                            ExportConfig(
+                                format = ExportFormat.SVG,
+                                backgroundMode = if (paperWhite) ExportBackgroundMode.WHITE_PAPER else ExportBackgroundMode.DARK_BLUEPRINT,
+                                colorMode = if (monochrome) ExportColorMode.MONOCHROME else ExportColorMode.COLOR
+                            )
+                        )
                         JOptionPane.showMessageDialog(dlg, "Exported SVG:\n${f.absolutePath}")
                     }
                 }
@@ -1470,6 +1556,7 @@ object DesktopDialogs {
         val fmtCombo = DesktopTheme.comboBox(ExportFormat.entries.toTypedArray(), initial.format)
         val paperCombo = DesktopTheme.comboBox(ExportPaperSize.entries.toTypedArray(), initial.paperSize)
         val orientCombo = DesktopTheme.comboBox(ExportOrientation.entries.toTypedArray(), initial.orientation)
+        val scaleCombo = DesktopTheme.comboBox(ExportScalePreset.entries.toTypedArray(), initial.plotScale)
         val resCombo = DesktopTheme.comboBox(ExportResolutionPreset.entries.toTypedArray(), initial.resolutionPreset)
         val bgCombo = DesktopTheme.comboBox(ExportBackgroundMode.entries.toTypedArray(), initial.backgroundMode)
         val colorCombo = DesktopTheme.comboBox(ExportColorMode.entries.toTypedArray(), initial.colorMode)
@@ -1495,13 +1582,14 @@ object DesktopDialogs {
         addRow(0, "Output Format:", fmtCombo)
         addRow(1, "PDF Paper Size:", paperCombo)
         addRow(2, "Orientation:", orientCombo)
-        addRow(3, "Raster Resolution:", resCombo)
-        addRow(4, "Background Theme:", bgCombo)
-        addRow(5, "Color Plot Style:", colorCombo)
-        gc.gridy = 6; gc.gridx = 0; gc.gridwidth = 2; body.add(plotOnlyChk, gc)
-        gc.gridy = 7; body.add(titleBlockChk, gc)
-        gc.gridy = 8; body.add(gridChk, gc)
-        gc.gridy = 9; body.add(DesktopTheme.label("Tip: Use DWG (.dwg) for AutoCAD exchange or CADMASTER (.cadmaster) for 100% lossless round-trip archive.", muted = true), gc)
+        addRow(3, "Plot Scale:", scaleCombo)
+        addRow(4, "Raster Resolution:", resCombo)
+        addRow(5, "Background Theme:", bgCombo)
+        addRow(6, "Color Plot Style:", colorCombo)
+        gc.gridy = 7; gc.gridx = 0; gc.gridwidth = 2; body.add(plotOnlyChk, gc)
+        gc.gridy = 8; body.add(titleBlockChk, gc)
+        gc.gridy = 9; body.add(gridChk, gc)
+        gc.gridy = 10; body.add(DesktopTheme.label("Tip: Use DWG (.dwg) for AutoCAD exchange or CADMASTER (.cadmaster) for 100% lossless round-trip archive.", muted = true), gc)
 
         val footer = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 8)).apply {
             DesktopTheme.stylePanel(this, DesktopTheme.BG_BASE)
@@ -1514,6 +1602,7 @@ object DesktopDialogs {
                         backgroundMode = (bgCombo.selectedItem as? ExportBackgroundMode) ?: ExportBackgroundMode.WHITE_PAPER,
                         colorMode = (colorCombo.selectedItem as? ExportColorMode) ?: ExportColorMode.COLOR,
                         resolutionPreset = (resCombo.selectedItem as? ExportResolutionPreset) ?: ExportResolutionPreset.HIGH,
+                        plotScale = (scaleCombo.selectedItem as? ExportScalePreset) ?: ExportScalePreset.FIT,
                         includeTitleBlock = titleBlockChk.isSelected,
                         plottableLayersOnly = plotOnlyChk.isSelected,
                         includeGrid = gridChk.isSelected

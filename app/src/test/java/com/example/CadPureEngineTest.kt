@@ -16,6 +16,7 @@ import com.example.cad.geometry.CadViewportTransform
 import com.example.cad.geometry.GeometryEngine
 import com.example.cad.geometry.GeometryOperations
 import com.example.cad.geometry.SnapEngine
+import com.example.cad.io.CadTemplatePreset
 import com.example.cad.io.CadVectorExporter
 import com.example.cad.io.DxfParser
 import com.example.cad.io.DxfWriter
@@ -25,6 +26,8 @@ import com.example.cad.io.ExportConfig
 import com.example.cad.io.ExportFormat
 import com.example.cad.io.ExportOrientation
 import com.example.cad.io.ExportPaperSize
+import com.example.cad.io.ExportScalePreset
+import com.example.cad.io.SampleDrawings
 import com.example.cad.model.AciColors
 import com.example.cad.model.CadAngleFormat
 import com.example.cad.model.CadBlockDefinition
@@ -916,5 +919,87 @@ class CadPureEngineTest {
         assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("COMPUTER", null))
         assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("CLASSIC", null))
         assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_OFF"), CommandProcessor.parse("MOBILEMODE", null))
+    }
+
+    @Test
+    fun `vector exporter renders all dimension types fixed plot scale and active layout title block`() {
+        val layouts = listOf(
+            com.example.cad.model.CadLayout(
+                id = "sheet_a1",
+                name = "Sheet-01",
+                isModelSpace = false,
+                titleBlockTitle = "BRIDGE ABUTMENT",
+                titleBlockDrawingNo = "STR-402",
+                titleBlockAuthor = "Eng. Karim"
+            )
+        )
+        val doc = CadDocument(
+            name = "DimVectorSpec",
+            units = CadUnits.MILLIMETERS,
+            layouts = layouts,
+            activeLayoutId = "sheet_a1",
+            entities = listOf(
+                CadDimension(dimType = DimensionType.LINEAR, p1 = Vec2(0.0, 0.0), p2 = Vec2(100.0, 0.0), dimLinePoint = Vec2(50.0, -15.0)),
+                CadDimension(dimType = DimensionType.ALIGNED, p1 = Vec2(0.0, 0.0), p2 = Vec2(60.0, 80.0), dimLinePoint = Vec2(20.0, 50.0)),
+                CadDimension(dimType = DimensionType.RADIUS, p1 = Vec2(50.0, 50.0), p2 = Vec2(75.0, 50.0), dimLinePoint = Vec2(85.0, 50.0)),
+                CadDimension(dimType = DimensionType.DIAMETER, p1 = Vec2(50.0, 50.0), p2 = Vec2(50.0, 70.0), dimLinePoint = Vec2(50.0, 85.0)),
+                CadDimension(dimType = DimensionType.ANGULAR, p1 = Vec2(0.0, 0.0), p2 = Vec2(40.0, 0.0), p3 = Vec2(0.0, 40.0), dimLinePoint = Vec2(20.0, 20.0)),
+                CadDimension(dimType = DimensionType.ARC_LENGTH, p1 = Vec2(0.0, 0.0), p2 = Vec2(20.0, 0.0), p3 = Vec2(0.0, 20.0), dimLinePoint = Vec2(18.0, 18.0)),
+                CadDimension(dimType = DimensionType.ORDINATE, p1 = Vec2(35.0, 15.0), p2 = Vec2(35.0, 15.0), dimLinePoint = Vec2(55.0, 15.0)),
+                CadDimension(dimType = DimensionType.LEADER, p1 = Vec2(10.0, 10.0), p2 = Vec2(30.0, 30.0), dimLinePoint = Vec2(45.0, 30.0), leaderLabel = "WELD TYP")
+            )
+        )
+
+        val pdfOut = ByteArrayOutputStream()
+        val cfg = ExportConfig(
+            format = ExportFormat.PDF,
+            paperSize = ExportPaperSize.A4,
+            plotScale = ExportScalePreset.SCALE_1_1,
+            includeTitleBlock = true
+        )
+        CadVectorExporter.exportToPdf(doc, pdfOut, cfg)
+        val pdfText = pdfOut.toString(Charsets.US_ASCII.name())
+        assertTrue(pdfText.contains("BRIDGE ABUTMENT"))
+        assertTrue(pdfText.contains("STR-402"))
+        assertTrue(pdfText.contains("WELD TYP"))
+        assertTrue(pdfText.contains("Scale: 1:1"))
+
+        val svgOut = ByteArrayOutputStream()
+        CadVectorExporter.exportToSvg(doc, svgOut, cfg.copy(format = ExportFormat.SVG))
+        val svgText = svgOut.toString(Charsets.UTF_8.name())
+        assertTrue(svgText.contains("BRIDGE ABUTMENT"))
+        assertTrue(svgText.contains("STR-402"))
+        assertTrue(svgText.contains("WELD TYP"))
+        assertTrue(svgText.contains("R25.00"))
+        assertTrue(svgText.contains("Ø40.00") || svgText.contains("D40.00"))
+    }
+
+    @Test
+    fun `sample drawings instantiate templates with custom format units and title block`() {
+        val blank = SampleDrawings.instantiateTemplate(
+            preset = CadTemplatePreset.BLANK,
+            name = "CleanSheet",
+            projectGroup = "Survey",
+            units = CadUnits.METERS,
+            sourceFormat = com.example.cad.model.CadSourceFormat.CADMASTER
+        )
+        assertEquals("CleanSheet", blank.name)
+        assertEquals(0, blank.entities.size)
+        assertEquals(CadUnits.METERS, blank.units)
+
+        CadTemplatePreset.entries.filter { it != CadTemplatePreset.BLANK }.forEach { preset ->
+            val created = SampleDrawings.instantiateTemplate(
+                preset = preset,
+                name = "Project_${preset.id}",
+                projectGroup = "QA Team",
+                units = CadUnits.MILLIMETERS,
+                sourceFormat = com.example.cad.model.CadSourceFormat.DWG
+            )
+            assertEquals("Project_${preset.id}", created.name)
+            assertEquals("QA Team", created.projectGroup)
+            assertEquals(com.example.cad.model.CadSourceFormat.DWG, created.sourceFormat)
+            assertTrue("Expected non-empty template ${preset.name}", created.entities.isNotEmpty())
+            assertTrue(created.layouts.any { !it.isModelSpace && it.titleBlockTitle == "PROJECT_${preset.id}".uppercase() })
+        }
     }
 }

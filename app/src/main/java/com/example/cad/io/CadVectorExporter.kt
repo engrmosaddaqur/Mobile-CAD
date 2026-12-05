@@ -9,15 +9,20 @@ import com.example.cad.model.CadEntity
 import com.example.cad.model.CadEntity.*
 import com.example.cad.model.CadLayer
 import com.example.cad.model.CadLineType
+import com.example.cad.model.DimArrowStyle
 import com.example.cad.model.DimensionType
 import com.example.cad.model.Vec2
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * Pure-Kotlin vector CAD exporter shared between Android and Windows Desktop builds.
@@ -66,15 +71,21 @@ object CadVectorExporter {
         } else {
             GeometryEngine.boundsOfAll(doc.entities, doc.blocks)
         }
-        val pad = if (config.includeTitleBlock) 44.0 else 28.0
-        val footerReserve = if (config.includeTitleBlock) 40.0 else 0.0
+        val pad = if (config.includeTitleBlock) 40.0 else 28.0
+        val footerReserve = if (config.includeTitleBlock) 54.0 else 0.0
         val availW = max(20.0, pageW - pad * 2.0)
         val availH = max(20.0, pageH - pad * 2.0 - footerReserve)
         val bw = max(1e-3, bounds.width)
         val bh = max(1e-3, bounds.height)
-        val scale = min(availW / bw, availH / bh)
+        val (scale, resolvedScaleLabel) = config.computePdfScaleAndDescription(
+            availWidthPt = availW,
+            availHeightPt = availH,
+            boundsWidthWorld = bw,
+            boundsHeightWorld = bh,
+            unitMmFactor = doc.units.mmFactor
+        )
         val offX = pad + (availW - bw * scale) * 0.5 - bounds.minX * scale
-        val offY = pad + (if (config.includeTitleBlock) 32.0 else 0.0) + (availH - bh * scale) * 0.5 - bounds.minY * scale
+        val offY = pad + (if (config.includeTitleBlock) 46.0 else 0.0) + (availH - bh * scale) * 0.5 - bounds.minY * scale
 
         fun px(wx: Double): Double = wx * scale + offX
         fun py(wy: Double): Double = wy * scale + offY // PDF Y-up matches CAD Y-up
@@ -96,16 +107,29 @@ object CadVectorExporter {
         }
 
         if (config.includeTitleBlock) {
+            val layout = doc.activeLayout
             if (config.isWhiteBackground) {
-                sb.append("0.15 0.25 0.38 RG 0.15 0.25 0.38 rg ")
+                sb.append("0.12 0.22 0.34 RG 0.12 0.22 0.34 rg ")
             } else {
-                sb.append("0.20 0.70 0.85 RG 0.85 0.92 0.98 rg ")
+                sb.append("0.20 0.72 0.88 RG 0.88 0.94 0.99 rg ")
             }
-            sb.append("0.85 w [] 0 d 20 20 ${f(pageW - 40)} ${f(pageH - 40)} re S\n")
-            val safeTitle = sanitizePdfAscii(
-                "Mobile CAD | ${doc.name} | ${doc.activeLayout.name} | ${config.paperSize.shortName} ${config.orientation.label} | ${doc.units.shortLabel}"
-            )
-            sb.append("BT /F1 9.0 Tf 28 28 Td ($safeTitle) Tj ET\n")
+            // Outer sheet frame + Title Box in bottom-right corner
+            val m = 20.0
+            sb.append("0.90 w [] 0 d ${f(m)} ${f(m)} ${f(pageW - m * 2)} ${f(pageH - m * 2)} re S\n")
+            val boxW = min(340.0, pageW - m * 2 - 20.0)
+            val boxH = 42.0
+            val bx = pageW - m - boxW
+            val by = m
+            sb.append("0.75 w ${f(bx)} ${f(by)} ${f(boxW)} ${f(boxH)} re S\n")
+            sb.append("${f(bx)} ${f(by + 20.0)} m ${f(bx + boxW)} ${f(by + 20.0)} l S\n")
+
+            val heading = layout.titleBlockTitle.ifBlank { doc.name }
+            val dwgNo = layout.titleBlockDrawingNo.ifBlank { "DWG-001" }
+            val author = layout.titleBlockAuthor.ifBlank { "Mobile CAD" }
+            val line1 = sanitizePdfAscii("$heading  |  $dwgNo  |  ${layout.name}")
+            val line2 = sanitizePdfAscii("Scale: $resolvedScaleLabel  •  Units: ${doc.units.shortLabel}  •  $author  •  ${config.paperSize.shortName} ${config.orientation.label}")
+            sb.append("BT /F1 9.0 Tf ${f(bx + 8.0)} ${f(by + 27.0)} Td ($line1) Tj ET\n")
+            sb.append("BT /F1 7.5 Tf ${f(bx + 8.0)} ${f(by + 7.5)} Td ($line2) Tj ET\n")
         }
 
         val streamBytes = sb.toString().toByteArray(Charsets.US_ASCII)
@@ -233,7 +257,7 @@ object CadVectorExporter {
             is CadCircle -> {
                 val pts = (0..48).map { i ->
                     val a = 2.0 * Math.PI * i / 48
-                    Vec2(entity.center.x + entity.radius * kotlin.math.cos(a), entity.center.y + entity.radius * kotlin.math.sin(a))
+                    Vec2(entity.center.x + entity.radius * cos(a), entity.center.y + entity.radius * sin(a))
                 }
                 sb.append("${f(px(pts[0].x))} ${f(py(pts[0].y))} m ")
                 for (i in 1 until pts.size) sb.append("${f(px(pts[i].x))} ${f(py(pts[i].y))} l ")
@@ -269,24 +293,16 @@ object CadVectorExporter {
                 sb.append("${f(x - 1.5)} ${f(y - 1.5)} 3.000 3.000 re f\n")
             }
             is CadText -> {
-                val safe = sanitizePdfAscii(entity.text)
                 val sz = max(7.0, entity.height * scale)
-                sb.append("BT /F1 ${f(sz)} Tf ${f(px(entity.position.x))} ${f(py(entity.position.y))} Td ($safe) Tj ET\n")
+                val lines = if (entity.isMultiline || '\n' in entity.text) entity.text.split("\n") else listOf(entity.text)
+                val tx = px(entity.position.x)
+                val ty = py(entity.position.y)
+                lines.forEachIndexed { idx, lineText ->
+                    val safe = sanitizePdfAscii(lineText)
+                    sb.append("BT /F1 ${f(sz)} Tf ${f(tx)} ${f(ty - idx * sz * 1.25)} Td ($safe) Tj ET\n")
+                }
             }
-            is CadDimension -> {
-                val valNum = GeometryEngine.computeDimensionValue(entity, doc.dimensionStyle.scaleFactor)
-                val label = sanitizePdfAscii(
-                    entity.textOverride ?: CadFormatter.formatDimText(
-                        entity.dimType,
-                        valNum,
-                        doc.dimensionStyle.decimalPrecision,
-                        doc.units.shortLabel
-                    )
-                )
-                sb.append("${f(px(entity.p1.x))} ${f(py(entity.p1.y))} m ${f(px(entity.dimLinePoint.x))} ${f(py(entity.dimLinePoint.y))} l S\n")
-                sb.append("${f(px(entity.p2.x))} ${f(py(entity.p2.y))} m ${f(px(entity.dimLinePoint.x))} ${f(py(entity.dimLinePoint.y))} l S\n")
-                sb.append("BT /F1 9.0 Tf ${f(px(entity.dimLinePoint.x))} ${f(py(entity.dimLinePoint.y) + 4.0)} Td ($label) Tj ET\n")
-            }
+            is CadDimension -> appendPdfDimension(entity, doc, config, scale, px, py, f, sb)
             is CadHatch -> {
                 if (entity.boundary.size >= 3) {
                     if (entity.solidFill) {
@@ -332,6 +348,156 @@ object CadVectorExporter {
         }
     }
 
+    private fun appendPdfDimension(
+        dim: CadDimension,
+        doc: CadDocument,
+        config: ExportConfig,
+        scale: Double,
+        px: (Double) -> Double,
+        py: (Double) -> Double,
+        f: (Double) -> String,
+        sb: StringBuilder
+    ) {
+        val style = doc.dimensionStyle
+        val lineArgb = resolveStrokeArgb(dim.colorArgb ?: style.lineColorArgb, null, config)
+        val lr = ((lineArgb ushr 16) and 0xFF) / 255.0
+        val lg = ((lineArgb ushr 8) and 0xFF) / 255.0
+        val lb = (lineArgb and 0xFF) / 255.0
+        sb.append("${f(lr)} ${f(lg)} ${f(lb)} RG ${f(lr)} ${f(lg)} ${f(lb)} rg 0.65 w [] 0 d\n")
+
+        val sp1x = px(dim.p1.x); val sp1y = py(dim.p1.y)
+        val sp2x = px(dim.p2.x); val sp2y = py(dim.p2.y)
+        val sdx = px(dim.dimLinePoint.x); val sdy = py(dim.dimLinePoint.y)
+        val arrowPt = (style.arrowSize * scale).coerceIn(4.5, 11.0)
+        val extOffPt = (style.extensionOffset * scale).coerceIn(1.5, 6.0)
+        val extExtPt = (style.extensionExtend * scale).coerceIn(1.5, 7.0)
+        val txtPt = (style.textHeight * scale).coerceIn(7.5, 14.0)
+
+        val valNum = GeometryEngine.computeDimensionValue(dim, style.scaleFactor)
+        val rawLabel = dim.textOverride ?: if (dim.dimType == DimensionType.LEADER || dim.dimType == DimensionType.MULTILEADER) {
+            dim.leaderLabel.ifEmpty { "NOTE" }
+        } else {
+            CadFormatter.formatDimText(doc, dim.dimType, valNum)
+        }
+        val label = sanitizePdfAscii(rawLabel)
+
+        fun drawPdfExtension(ox: Double, oy: Double, tx: Double, ty: Double) {
+            val dx = tx - ox; val dy = ty - oy
+            val len = hypot(dx, dy)
+            if (len < 1.5) {
+                sb.append("${f(ox)} ${f(oy)} m ${f(tx)} ${f(ty)} l S\n")
+                return
+            }
+            val ux = dx / len; val uy = dy / len
+            val gap = min(extOffPt, len * 0.35)
+            sb.append("${f(ox + ux * gap)} ${f(oy + uy * gap)} m ${f(tx + ux * extExtPt)} ${f(ty + uy * extExtPt)} l S\n")
+        }
+
+        fun drawPdfArrow(tx: Double, ty: Double, fx: Double, fy: Double) {
+            val dx = tx - fx; val dy = ty - fy
+            val len = hypot(dx, dy)
+            if (len < 1.0) return
+            val ux = dx / len; val uy = dy / len
+            when (style.arrowheadStyle) {
+                DimArrowStyle.ARCHITECTURAL_TICK -> {
+                    val half = arrowPt * 0.55
+                    val txv = ux - uy; val tyv = uy + ux
+                    val tLen = hypot(txv, tyv).coerceAtLeast(1.0)
+                    val nx = txv / tLen; val ny = tyv / tLen
+                    sb.append("${f(tx - nx * half)} ${f(ty - ny * half)} m ${f(tx + nx * half)} ${f(ty + ny * half)} l S\n")
+                }
+                DimArrowStyle.DOT -> {
+                    val rad = max(1.5, arrowPt * 0.28)
+                    sb.append("${f(tx - rad)} ${f(ty - rad)} ${f(rad * 2)} ${f(rad * 2)} re f\n")
+                }
+                DimArrowStyle.OPEN -> {
+                    val wing = arrowPt * 0.36
+                    val bx = tx - ux * arrowPt; val by = ty - uy * arrowPt
+                    sb.append("${f(tx)} ${f(ty)} m ${f(bx - uy * wing)} ${f(by + ux * wing)} l S\n")
+                    sb.append("${f(tx)} ${f(ty)} m ${f(bx + uy * wing)} ${f(by - ux * wing)} l S\n")
+                }
+                DimArrowStyle.CLOSED_FILLED -> {
+                    val wing = arrowPt * 0.35
+                    val bx = tx - ux * arrowPt; val by = ty - uy * arrowPt
+                    sb.append("${f(tx)} ${f(ty)} m ${f(bx - uy * wing)} ${f(by + ux * wing)} l ${f(bx + uy * wing)} ${f(by - ux * wing)} l h f\n")
+                }
+            }
+        }
+
+        var textX = sdx
+        var textY = sdy + 4.0
+
+        when (dim.dimType) {
+            DimensionType.LINEAR, DimensionType.CONTINUE, DimensionType.BASELINE -> {
+                val isHoriz = abs(dim.dimLinePoint.y - (dim.p1.y + dim.p2.y) * 0.5) >=
+                    abs(dim.dimLinePoint.x - (dim.p1.x + dim.p2.x) * 0.5)
+                val d1x = if (isHoriz) sp1x else sdx
+                val d1y = if (isHoriz) sdy else sp1y
+                val d2x = if (isHoriz) sp2x else sdx
+                val d2y = if (isHoriz) sdy else sp2y
+                drawPdfExtension(sp1x, sp1y, d1x, d1y)
+                drawPdfExtension(sp2x, sp2y, d2x, d2y)
+                sb.append("${f(d1x)} ${f(d1y)} m ${f(d2x)} ${f(d2y)} l S\n")
+                drawPdfArrow(d1x, d1y, d2x, d2y)
+                drawPdfArrow(d2x, d2y, d1x, d1y)
+                textX = (d1x + d2x) * 0.5 - label.length * txtPt * 0.25
+                textY = (d1y + d2y) * 0.5 + 5.0
+            }
+            DimensionType.ALIGNED -> {
+                val dir = (dim.p2 - dim.p1).normalized()
+                val n = dir.perpendicular()
+                val off = (dim.dimLinePoint - dim.p1).dot(n)
+                val w1 = dim.p1 + n * off
+                val w2 = dim.p2 + n * off
+                val d1x = px(w1.x); val d1y = py(w1.y)
+                val d2x = px(w2.x); val d2y = py(w2.y)
+                drawPdfExtension(sp1x, sp1y, d1x, d1y)
+                drawPdfExtension(sp2x, sp2y, d2x, d2y)
+                sb.append("${f(d1x)} ${f(d1y)} m ${f(d2x)} ${f(d2y)} l S\n")
+                drawPdfArrow(d1x, d1y, d2x, d2y)
+                drawPdfArrow(d2x, d2y, d1x, d1y)
+                textX = (d1x + d2x) * 0.5 - label.length * txtPt * 0.25
+                textY = (d1y + d2y) * 0.5 + 5.0
+            }
+            DimensionType.RADIUS, DimensionType.DIAMETER -> {
+                sb.append("${f(sp1x)} ${f(sp1y)} m ${f(sp2x)} ${f(sp2y)} l S\n")
+                sb.append("${f(sp2x)} ${f(sp2y)} m ${f(sdx)} ${f(sdy)} l S\n")
+                drawPdfArrow(sp2x, sp2y, sp1x, sp1y)
+                textX = sdx + 4.0
+                textY = sdy + 4.0
+            }
+            DimensionType.ANGULAR, DimensionType.ARC_LENGTH -> {
+                val p3 = dim.p3 ?: dim.dimLinePoint
+                sb.append("${f(sp1x)} ${f(sp1y)} m ${f(sp2x)} ${f(sp2y)} l S\n")
+                sb.append("${f(sp1x)} ${f(sp1y)} m ${f(px(p3.x))} ${f(py(p3.y))} l S\n")
+                textX = sdx
+                textY = sdy + 4.0
+            }
+            DimensionType.ORDINATE -> {
+                val dy = abs(dim.dimLinePoint.y - dim.p1.y)
+                val dx = abs(dim.dimLinePoint.x - dim.p1.x)
+                val elbowX = if (dy >= dx) sp1x else sdx
+                val elbowY = if (dy >= dx) sdy else sp1y
+                sb.append("${f(sp1x)} ${f(sp1y)} m ${f(elbowX)} ${f(elbowY)} l ${f(sdx)} ${f(sdy)} l S\n")
+                textX = sdx + 4.0
+                textY = sdy + 4.0
+            }
+            DimensionType.LEADER, DimensionType.MULTILEADER -> {
+                val landingX = sdx + 18.0
+                sb.append("${f(sp1x)} ${f(sp1y)} m ${f(sdx)} ${f(sdy)} l ${f(landingX)} ${f(sdy)} l S\n")
+                drawPdfArrow(sp1x, sp1y, sdx, sdy)
+                textX = landingX + 3.0
+                textY = sdy - txtPt * 0.3
+            }
+        }
+
+        val textArgb = resolveStrokeArgb(style.textColorArgb, null, config)
+        val tr = ((textArgb ushr 16) and 0xFF) / 255.0
+        val tg = ((textArgb ushr 8) and 0xFF) / 255.0
+        val tb = (textArgb and 0xFF) / 255.0
+        sb.append("${f(tr)} ${f(tg)} ${f(tb)} rg BT /F1 ${f(txtPt)} Tf ${f(textX)} ${f(textY)} Td ($label) Tj ET\n")
+    }
+
     fun exportToSvg(
         doc: CadDocument,
         outputStream: OutputStream,
@@ -344,7 +510,7 @@ object CadVectorExporter {
         } else {
             GeometryEngine.boundsOfAll(doc.entities, doc.blocks)
         }
-        val padWorld = max(10.0, max(baseBounds.width, baseBounds.height) * 0.08)
+        val padWorld = max(10.0, max(baseBounds.width, baseBounds.height) * 0.09)
         val bounds = baseBounds.expand(padWorld)
         val width = max(10.0, bounds.width)
         val height = max(10.0, bounds.height)
@@ -398,12 +564,16 @@ object CadVectorExporter {
         }
 
         if (config.includeTitleBlock) {
+            val layout = doc.activeLayout
+            val heading = layout.titleBlockTitle.ifBlank { doc.name }
+            val dwgNo = layout.titleBlockDrawingNo.ifBlank { "DWG-001" }
+            val author = layout.titleBlockAuthor.ifBlank { "Mobile CAD" }
             val tbColor = if (config.isWhiteBackground) "#1E293B" else "#38BDF8"
-            val fontSz = max(2.0, min(width, height) * 0.022)
+            val fontSz = max(1.8, min(width, height) * 0.020)
             val m = min(width, height) * 0.02
             w.write("""  <g id="title_block">""" + "\n")
             w.write("""    <rect x="${fmt(m)}" y="${fmt(m)}" width="${fmt(width - m * 2)}" height="${fmt(height - m * 2)}" fill="none" stroke="$tbColor" stroke-width="${fmt(width * 0.002)}" />""" + "\n")
-            w.write("""    <text x="${fmt(m * 1.8)}" y="${fmt(height - m * 1.6)}" fill="$tbColor" font-family="monospace" font-size="${fmt(fontSz)}">${escapeXml("Mobile CAD | ${doc.name} | ${doc.units.shortLabel} | ${plotEntities.size} entities")}</text>""" + "\n")
+            w.write("""    <text x="${fmt(m * 1.8)}" y="${fmt(height - m * 1.6)}" fill="$tbColor" font-family="monospace" font-size="${fmt(fontSz)}">${escapeXml("$heading | $dwgNo | ${layout.name} | $author | ${doc.units.shortLabel} | ${plotEntities.size} entities")}</text>""" + "\n")
             w.write("  </g>\n")
         }
 
@@ -470,22 +640,12 @@ object CadVectorExporter {
             }
             is CadPoint -> w.write("""    <circle cx="${fmt(sx(entity.position.x))}" cy="${fmt(sy(entity.position.y))}" r="${fmt(resolvedLw * 1.5)}" fill="$resolvedColor" />""" + "\n")
             is CadText -> {
-                w.write("""    <text x="${fmt(sx(entity.position.x))}" y="${fmt(sy(entity.position.y))}" fill="$resolvedColor" font-family="monospace" font-size="${fmt(entity.height)}">${escapeXml(entity.text)}</text>""" + "\n")
+                val lines = if (entity.isMultiline || '\n' in entity.text) entity.text.split("\n") else listOf(entity.text)
+                lines.forEachIndexed { idx, lineText ->
+                    w.write("""    <text x="${fmt(sx(entity.position.x))}" y="${fmt(sy(entity.position.y) + idx * entity.height * 1.25)}" fill="$resolvedColor" font-family="monospace" font-size="${fmt(entity.height)}">${escapeXml(lineText)}</text>""" + "\n")
+                }
             }
-            is CadDimension -> {
-                val valNum = GeometryEngine.computeDimensionValue(entity, doc.dimensionStyle.scaleFactor)
-                val label = escapeXml(
-                    entity.textOverride ?: CadFormatter.formatDimText(
-                        entity.dimType,
-                        valNum,
-                        doc.dimensionStyle.decimalPrecision,
-                        doc.units.shortLabel
-                    )
-                )
-                w.write("""    <line x1="${fmt(sx(entity.p1.x))}" y1="${fmt(sy(entity.p1.y))}" x2="${fmt(sx(entity.dimLinePoint.x))}" y2="${fmt(sy(entity.dimLinePoint.y))}" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw * 0.8)}" />""" + "\n")
-                w.write("""    <line x1="${fmt(sx(entity.p2.x))}" y1="${fmt(sy(entity.p2.y))}" x2="${fmt(sx(entity.dimLinePoint.x))}" y2="${fmt(sy(entity.dimLinePoint.y))}" stroke="$resolvedColor" stroke-width="${fmt(resolvedLw * 0.8)}" />""" + "\n")
-                w.write("""    <text x="${fmt(sx(entity.dimLinePoint.x))}" y="${fmt(sy(entity.dimLinePoint.y))}" fill="$resolvedColor" font-family="monospace" font-size="${fmt(doc.dimensionStyle.textHeight)}">$label</text>""" + "\n")
-            }
+            is CadDimension -> appendSvgDimension(w, entity, doc, config, resolvedLw, sx, sy, fmt, colorHex)
             is CadHatch -> if (entity.boundary.size >= 3) {
                 val ptsStr = entity.boundary.joinToString(" ") { "${fmt(sx(it.x))},${fmt(sy(it.y))}" }
                 if (entity.solidFill) {
@@ -520,10 +680,110 @@ object CadVectorExporter {
         }
     }
 
+    private fun appendSvgDimension(
+        w: OutputStreamWriter,
+        dim: CadDimension,
+        doc: CadDocument,
+        config: ExportConfig,
+        lw: Double,
+        sx: (Double) -> Double,
+        sy: (Double) -> Double,
+        fmt: (Double) -> String,
+        colorHex: (Int) -> String
+    ) {
+        val style = doc.dimensionStyle
+        val lineColor = colorHex(resolveStrokeArgb(dim.colorArgb ?: style.lineColorArgb, null, config))
+        val textColor = colorHex(resolveStrokeArgb(style.textColorArgb, null, config))
+        val strokeW = fmt(lw * 0.85)
+        val valNum = GeometryEngine.computeDimensionValue(dim, style.scaleFactor)
+        val label = escapeXml(
+            dim.textOverride ?: if (dim.dimType == DimensionType.LEADER || dim.dimType == DimensionType.MULTILEADER) {
+                dim.leaderLabel.ifEmpty { "NOTE" }
+            } else {
+                CadFormatter.formatDimText(doc, dim.dimType, valNum)
+            }
+        )
+
+        fun svgLine(x1: Double, y1: Double, x2: Double, y2: Double, opacity: Double = 1.0) {
+            val opAttr = if (opacity < 0.99) """ stroke-opacity="${fmt(opacity)}"""" else ""
+            w.write("""    <line x1="${fmt(sx(x1))}" y1="${fmt(sy(y1))}" x2="${fmt(sx(x2))}" y2="${fmt(sy(y2))}" stroke="$lineColor" stroke-width="$strokeW"$opAttr />""" + "\n")
+        }
+
+        fun svgArrow(tip: Vec2, from: Vec2) {
+            val dir = (tip - from).normalized()
+            if (dir.length() < 1e-6) return
+            val sz = style.arrowSize.coerceAtLeast(1.5)
+            val base = tip - dir * sz
+            val perp = dir.perpendicular() * (sz * 0.35)
+            val p1 = base + perp
+            val p2 = base - perp
+            w.write("""    <polygon points="${fmt(sx(tip.x))},${fmt(sy(tip.y))} ${fmt(sx(p1.x))},${fmt(sy(p1.y))} ${fmt(sx(p2.x))},${fmt(sy(p2.y))}" fill="$lineColor" />""" + "\n")
+        }
+
+        var labelPos = dim.dimLinePoint
+        when (dim.dimType) {
+            DimensionType.LINEAR, DimensionType.CONTINUE, DimensionType.BASELINE -> {
+                val isHoriz = abs(dim.dimLinePoint.y - (dim.p1.y + dim.p2.y) * 0.5) >=
+                    abs(dim.dimLinePoint.x - (dim.p1.x + dim.p2.x) * 0.5)
+                val d1 = if (isHoriz) Vec2(dim.p1.x, dim.dimLinePoint.y) else Vec2(dim.dimLinePoint.x, dim.p1.y)
+                val d2 = if (isHoriz) Vec2(dim.p2.x, dim.dimLinePoint.y) else Vec2(dim.dimLinePoint.x, dim.p2.y)
+                svgLine(dim.p1.x, dim.p1.y, d1.x, d1.y, 0.72)
+                svgLine(dim.p2.x, dim.p2.y, d2.x, d2.y, 0.72)
+                svgLine(d1.x, d1.y, d2.x, d2.y)
+                svgArrow(d1, d2)
+                svgArrow(d2, d1)
+                labelPos = (d1 + d2) * 0.5 + Vec2(0.0, style.textHeight * 0.35)
+            }
+            DimensionType.ALIGNED -> {
+                val dir = (dim.p2 - dim.p1).normalized()
+                val n = dir.perpendicular()
+                val off = (dim.dimLinePoint - dim.p1).dot(n)
+                val d1 = dim.p1 + n * off
+                val d2 = dim.p2 + n * off
+                svgLine(dim.p1.x, dim.p1.y, d1.x, d1.y, 0.72)
+                svgLine(dim.p2.x, dim.p2.y, d2.x, d2.y, 0.72)
+                svgLine(d1.x, d1.y, d2.x, d2.y)
+                svgArrow(d1, d2)
+                svgArrow(d2, d1)
+                labelPos = (d1 + d2) * 0.5 + n * (style.textHeight * 0.35)
+            }
+            DimensionType.RADIUS, DimensionType.DIAMETER -> {
+                svgLine(dim.p1.x, dim.p1.y, dim.p2.x, dim.p2.y)
+                svgLine(dim.p2.x, dim.p2.y, dim.dimLinePoint.x, dim.dimLinePoint.y)
+                svgArrow(dim.p2, dim.p1)
+                labelPos = dim.dimLinePoint + Vec2(style.textHeight * 0.3, style.textHeight * 0.3)
+            }
+            DimensionType.ANGULAR, DimensionType.ARC_LENGTH -> {
+                val p3 = dim.p3 ?: dim.dimLinePoint
+                svgLine(dim.p1.x, dim.p1.y, dim.p2.x, dim.p2.y, 0.75)
+                svgLine(dim.p1.x, dim.p1.y, p3.x, p3.y, 0.75)
+                labelPos = dim.dimLinePoint
+            }
+            DimensionType.ORDINATE -> {
+                val dy = abs(dim.dimLinePoint.y - dim.p1.y)
+                val dx = abs(dim.dimLinePoint.x - dim.p1.x)
+                val elbow = if (dy >= dx) Vec2(dim.p1.x, dim.dimLinePoint.y) else Vec2(dim.dimLinePoint.x, dim.p1.y)
+                svgLine(dim.p1.x, dim.p1.y, elbow.x, elbow.y)
+                svgLine(elbow.x, elbow.y, dim.dimLinePoint.x, dim.dimLinePoint.y)
+                labelPos = dim.dimLinePoint + Vec2(style.textHeight * 0.3, style.textHeight * 0.25)
+            }
+            DimensionType.LEADER, DimensionType.MULTILEADER -> {
+                val landing = dim.dimLinePoint + Vec2(style.textHeight * 3.0, 0.0)
+                svgLine(dim.p1.x, dim.p1.y, dim.dimLinePoint.x, dim.dimLinePoint.y)
+                svgLine(dim.dimLinePoint.x, dim.dimLinePoint.y, landing.x, landing.y)
+                svgArrow(dim.p1, dim.dimLinePoint)
+                labelPos = landing + Vec2(style.textHeight * 0.3, 0.0)
+            }
+        }
+        w.write("""    <text x="${fmt(sx(labelPos.x))}" y="${fmt(sy(labelPos.y))}" fill="$textColor" font-family="monospace" font-size="${fmt(style.textHeight)}">$label</text>""" + "\n")
+    }
+
     private fun sanitizePdfAscii(text: String): String =
         text.replace("°", " deg")
             .replace("Ø", "DIA ")
             .replace("⌒", "ARC ")
+            .replace("•", "-")
+            .replace("×", "x")
             .replace("\\", "\\\\")
             .replace("(", "\\(")
             .replace(")", "\\)")

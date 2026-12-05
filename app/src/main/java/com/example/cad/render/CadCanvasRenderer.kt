@@ -773,7 +773,7 @@ object CadCanvasRenderer {
                 scratchPath.close()
                 if (entity.solidFill || entity.patternName.equals("SOLID", ignoreCase = true)) {
                     drawPath(scratchPath, color.copy(alpha = if (selected) 0.42f else 0.28f))
-                } else {
+                } else if (screenExtentPx >= 14.0 || selected) {
                     val hatchSegs = GeometryOperations.generateHatchLines(entity, maxLines = 180)
                     val hatchColor = color.copy(alpha = if (selected) 0.9f else 0.72f)
                     for ((hs, he) in hatchSegs) {

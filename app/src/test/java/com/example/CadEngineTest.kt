@@ -1681,5 +1681,43 @@ class CadEngineTest {
         vm.triggerGripQuickModify(ModifyTool.ERASE, rotated.start, rotated.id)
         assertEquals(1, vm.uiState.value.document.entities.filterIsInstance<CadLine>().size)
     }
+
+    @Test
+    fun `repository preserves lossless cadmaster sidecar supports duplicate and restores bak snapshot`() = kotlinx.coroutines.runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val db = com.example.data.CadDatabase.getInstance(app)
+        val repo = com.example.data.CadFileRepository(app, db.recentDrawingDao())
+
+        val docV1 = SampleDrawings.structuralSteelPortalFrame().copy(
+            name = "SidecarBridge",
+            projectGroup = "StructuralQA"
+        )
+        repo.saveDrawingInternal(docV1, clearRecovery = true)
+        com.example.data.CadDocumentMemoryCache.remove(docV1.id)
+
+        // Overwrite with docV2 -> creates .bak snapshot of docV1
+        val docV2 = docV1.copy(entities = listOf(CadLine(start = Vec2.ZERO, end = Vec2(10.0, 0.0))))
+        repo.saveDrawingInternal(docV2, clearRecovery = true)
+        assertTrue(docV1.id in repo.listBackupIds())
+
+        // Duplicate docV2 creates independent copy with Copy suffix
+        val dup = repo.duplicateDrawing(docV2.id)
+        assertNotNull(dup)
+        assertEquals("SidecarBridge_Copy", dup!!.name)
+        assertEquals(1, dup.entities.size)
+
+        // Restore docV1 from .bak snapshot recovers original hatch/multiline entity count losslessly
+        com.example.data.CadDocumentMemoryCache.remove(docV1.id)
+        val restored = repo.restoreFromBackup(docV1.id)
+        assertNotNull(restored)
+        assertEquals(docV1.entities.size, restored!!.entities.size)
+        assertTrue(restored.entities.any { it is CadHatch })
+
+        val statsBeforeClean = repo.getLocalStorageStats()
+        assertTrue(statsBeforeClean.drawingCount >= 2)
+        assertTrue(statsBeforeClean.backupsBytes > 0L)
+        repo.clearBackupsAndCache()
+        assertTrue(repo.listBackupIds().isEmpty())
+    }
 }
 

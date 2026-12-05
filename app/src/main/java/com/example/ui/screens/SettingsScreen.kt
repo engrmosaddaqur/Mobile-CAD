@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
@@ -44,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +66,9 @@ import com.example.cad.model.CadUnitFormat
 import com.example.cad.model.CadUnits
 import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.WorkspaceCustomizationConfig
+import com.example.data.CadDatabase
+import com.example.data.CadFileRepository
+import com.example.data.LocalStorageStats
 import com.example.data.UserPreferences
 import com.example.data.UserPreferencesRepository
 import com.example.ui.theme.AppThemeMode
@@ -88,6 +93,14 @@ fun SettingsScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showCustomizeDialog by remember { mutableStateOf(false) }
+    val storageRepo = remember(context) {
+        CadFileRepository(context.applicationContext, CadDatabase.getInstance(context.applicationContext).recentDrawingDao())
+    }
+    var storageStats by remember { mutableStateOf<LocalStorageStats?>(null) }
+
+    LaunchedEffect(Unit) {
+        storageStats = runCatching { storageRepo.getLocalStorageStats() }.getOrNull()
+    }
 
     val saveApkLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
@@ -397,16 +410,60 @@ fun SettingsScreen(
 
             item {
                 val sdkLoaded = DefaultDwgSdkBridge.isNativeLibraryLoaded()
-                SettingSectionCard("DWG / DXF Engine Diagnostics") {
+                SettingSectionCard("CAD File & Plot Engine Diagnostics") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("DXF Engine: Built-in AC1024 Streaming Parser & Writer", style = MaterialTheme.typography.bodyMedium, color = CadEmerald)
                         Text(
-                            text = if (sdkLoaded) "DWG Native SDK: Linked (${DefaultDwgSdkBridge.sdkName})"
-                            else "DWG Native SDK: Integration bridge ready (link liblibredwg_jni.so or ODA Drawings SDK in jniLibs for binary DWG). ASCII DXF-wrapped DWG & header version inspection active.",
+                            "Lossless Storage: .CADMASTER Sidecar + AC1024 DXF",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CadEmerald
+                        )
+                        Text(
+                            text = "DWG Engine: Built-in binary R13–R2025 reader (AC1012–AC1018, AC1024–AC1032), binary R2000 writer, and vector PDF/SVG plotter with engineering scales." +
+                                if (sdkLoaded) " Native SDK linked (${DefaultDwgSdkBridge.sdkName})." else "",
                             fontFamily = JetBrainsMonoFamily,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (sdkLoaded) CadEmerald else CadAmber
+                            color = CadEmerald
                         )
+                    }
+                }
+            }
+
+            item {
+                SettingSectionCard("Local Storage & Backup Cache") {
+                    val stats = storageStats
+                    Column(
+                        modifier = Modifier.testTag("settings_local_storage_card"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (stats != null) {
+                            Text(
+                                "Saved Drawings: ${stats.drawingCount} (${formatBytesCompact(stats.drawingsBytes)}) • Thumbnails: ${formatBytesCompact(stats.thumbnailsBytes)}",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Text(
+                                "Rollback Backups (.bak): ${stats.backupCount} (${formatBytesCompact(stats.backupsBytes)}) • Temp Cache: ${formatBytesCompact(stats.cacheBytes)}",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text("Calculating local offline storage...", style = MaterialTheme.typography.bodySmall)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val freed = storageRepo.clearBackupsAndCache()
+                                    storageStats = runCatching { storageRepo.getLocalStorageStats() }.getOrNull()
+                                    snackbarHostState.showSnackbar("Cleared ${formatBytesCompact(freed)} of backups & temporary cache")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_clean_cache_btn")
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Clean Backups & Cache")
+                        }
                     }
                 }
             }
@@ -513,5 +570,13 @@ private fun SettingSectionCard(title: String, content: @Composable () -> Unit) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             content()
         }
+    }
+}
+
+private fun formatBytesCompact(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }
 }

@@ -998,12 +998,27 @@ fun ExportConfigDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        ExportPaperSize.entries.forEach { ps ->
+                        com.example.cad.io.ExportPaperSize.entries.forEach { ps ->
                             FilterChip(
                                 selected = config.paperSize == ps,
                                 onClick = { config = config.copy(paperSize = ps) },
                                 label = { Text(ps.label) },
                                 modifier = Modifier.testTag("export_paper_${ps.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Text("Plot Scale", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.cad.io.ExportScalePreset.entries.forEach { sc ->
+                            FilterChip(
+                                selected = config.plotScale == sc,
+                                onClick = { config = config.copy(plotScale = sc) },
+                                label = { Text(sc.label) },
+                                modifier = Modifier.testTag("export_scale_${sc.name.lowercase()}")
                             )
                         }
                     }

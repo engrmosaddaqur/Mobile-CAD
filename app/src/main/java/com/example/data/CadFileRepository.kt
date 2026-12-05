@@ -28,6 +28,20 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 
+import java.util.UUID
+
+data class LocalStorageStats(
+    val drawingCount: Int,
+    val drawingsBytes: Long,
+    val backupCount: Int,
+    val backupsBytes: Long,
+    val thumbnailsBytes: Long,
+    val cacheBytes: Long
+) {
+    val totalManagedBytes: Long get() = drawingsBytes + backupsBytes + thumbnailsBytes + cacheBytes
+    val cleanableBytes: Long get() = backupsBytes + cacheBytes
+}
+
 sealed class CadImportOutcome {
     data class Success(val document: CadDocument) : CadImportOutcome()
     data class Error(val title: String, val message: String) : CadImportOutcome()
@@ -85,23 +99,40 @@ class CadFileRepository(
             CadDocumentMemoryCache.get(id)?.let { return@withContext it }
         }
         val entry = dao.getById(id) ?: return@withContext null
-        val targetFile = if (preferRecovery && entry.hasUnsavedRecovery && File(entry.autosavePath).exists()) {
-            File(entry.autosavePath)
-        } else {
-            File(entry.filePath)
+        val resolvedFormat = CadSourceFormat.entries.firstOrNull {
+            it.name.equals(entry.format, ignoreCase = true) || it.label.equals(entry.format, ignoreCase = true)
+        } ?: CadSourceFormat.DXF
+
+        val recoverySidecar = File(drawingsDir, "autosave_${entry.id}.cadmaster")
+        val recoveryDxf = File(entry.autosavePath)
+        val mainSidecar = File(drawingsDir, "${entry.id}.cadmaster")
+        val mainDxf = File(entry.filePath)
+
+        val useRecovery = preferRecovery && entry.hasUnsavedRecovery && (recoverySidecar.exists() || recoveryDxf.exists())
+        val parsed: CadDocument? = when {
+            useRecovery && recoverySidecar.exists() -> runCatching {
+                FileInputStream(recoverySidecar).use { CadMasterCodec.read(it, entry.name) }
+            }.getOrNull()
+            useRecovery && recoveryDxf.exists() -> runCatching {
+                FileInputStream(recoveryDxf).use { DxfParser.parse(it, entry.name) }
+            }.getOrNull()
+            mainSidecar.exists() -> runCatching {
+                FileInputStream(mainSidecar).use { CadMasterCodec.read(it, entry.name) }
+            }.getOrNull()
+            mainDxf.exists() -> runCatching {
+                FileInputStream(mainDxf).use { DxfParser.parse(it, entry.name) }
+            }.getOrNull()
+            else -> null
         }
-        if (!targetFile.exists()) return@withContext null
-        FileInputStream(targetFile).use { fis ->
-            val parsed = DxfParser.parse(fis, entry.name)
-            val resolvedFormat = CadSourceFormat.entries.firstOrNull {
-                it.name.equals(entry.format, ignoreCase = true) || it.label.equals(entry.format, ignoreCase = true)
-            } ?: CadSourceFormat.DXF
-            val result = parsed.copy(
+
+        parsed?.let { doc ->
+            val result = doc.copy(
                 id = entry.id,
+                name = entry.name,
                 projectGroup = entry.projectGroup,
                 sourceFormat = resolvedFormat,
                 lastModifiedMs = entry.lastModifiedMs,
-                isDirty = preferRecovery && entry.hasUnsavedRecovery
+                isDirty = useRecovery
             )
             CadDocumentMemoryCache.put(result)
             result
@@ -110,18 +141,27 @@ class CadFileRepository(
 
     suspend fun saveDrawingInternal(doc: CadDocument, clearRecovery: Boolean = true): CadDocument = withContext(Dispatchers.IO) {
         val mainFile = File(drawingsDir, "${doc.id}.dxf")
+        val sidecarFile = File(drawingsDir, "${doc.id}.cadmaster")
         val autosaveFile = File(drawingsDir, "autosave_${doc.id}.dxf")
+        val autosaveSidecar = File(drawingsDir, "autosave_${doc.id}.cadmaster")
         val thumbFile = File(thumbsDir, "${doc.id}.png")
 
-        // Create backup before overwriting existing drawing
+        // Create backup snapshots before overwriting existing drawing
         if (mainFile.exists()) {
             val backupFile = File(backupsDir, "${doc.id}.bak.dxf")
             mainFile.copyTo(backupFile, overwrite = true)
+        }
+        if (sidecarFile.exists()) {
+            val backupSidecar = File(backupsDir, "${doc.id}.bak.cadmaster")
+            sidecarFile.copyTo(backupSidecar, overwrite = true)
         }
 
         val bounds = GeometryEngine.boundsOfAll(doc.entities, doc.blocks)
         FileOutputStream(mainFile).use { fos ->
             DxfWriter.write(doc, fos, precomputedBounds = bounds)
+        }
+        FileOutputStream(sidecarFile).use { fos ->
+            CadMasterCodec.write(doc, fos)
         }
         if (doc.sourceFormat == CadSourceFormat.DWG) {
             val dwgMirrorFile = File(drawingsDir, "${doc.id}.dwg")
@@ -131,8 +171,9 @@ class CadFileRepository(
                 }
             }
         }
-        if (clearRecovery && autosaveFile.exists()) {
-            autosaveFile.delete()
+        if (clearRecovery) {
+            if (autosaveFile.exists()) autosaveFile.delete()
+            if (autosaveSidecar.exists()) autosaveSidecar.delete()
         }
 
         val thumbBmp = CadExportEngine.renderThumbnailBitmap(
@@ -168,14 +209,20 @@ class CadFileRepository(
 
     suspend fun writeAutoSave(doc: CadDocument) = withContext(Dispatchers.IO) {
         val mainFile = File(drawingsDir, "${doc.id}.dxf")
+        val sidecarFile = File(drawingsDir, "${doc.id}.cadmaster")
         val autosaveFile = File(drawingsDir, "autosave_${doc.id}.dxf")
+        val autosaveSidecar = File(drawingsDir, "autosave_${doc.id}.cadmaster")
         val thumbFile = File(thumbsDir, "${doc.id}.png")
         FileOutputStream(autosaveFile).use { fos ->
             DxfWriter.write(doc, fos)
         }
+        FileOutputStream(autosaveSidecar).use { fos ->
+            CadMasterCodec.write(doc, fos)
+        }
         val existing = dao.getById(doc.id)
         if (existing == null) {
             FileOutputStream(mainFile).use { fos -> DxfWriter.write(doc, fos) }
+            FileOutputStream(sidecarFile).use { fos -> CadMasterCodec.write(doc, fos) }
         }
         dao.upsert(
             RecentDrawingEntity(
@@ -198,6 +245,7 @@ class CadFileRepository(
         val entry = dao.getById(id)
         entry?.let {
             File(it.autosavePath).delete()
+            File(drawingsDir, "autosave_${id}.cadmaster").delete()
             dao.setRecoveryFlag(id, false)
         }
     }
@@ -218,8 +266,119 @@ class CadFileRepository(
             File(it.autosavePath).delete()
             File(it.thumbnailPath).delete()
             File(drawingsDir, "$id.dwg").delete()
+            File(drawingsDir, "$id.cadmaster").delete()
+            File(drawingsDir, "autosave_$id.cadmaster").delete()
+            File(backupsDir, "$id.bak.dxf").delete()
+            File(backupsDir, "$id.bak.cadmaster").delete()
         }
         dao.deleteById(id)
+    }
+
+    suspend fun listBackupIds(): Set<String> = withContext(Dispatchers.IO) {
+        val files = backupsDir.listFiles() ?: return@withContext emptySet()
+        files.mapNotNull { file ->
+            when {
+                file.name.endsWith(".bak.cadmaster") -> file.name.removeSuffix(".bak.cadmaster")
+                file.name.endsWith(".bak.dxf") -> file.name.removeSuffix(".bak.dxf")
+                else -> null
+            }
+        }.toSet()
+    }
+
+    suspend fun restoreFromBackup(id: String): CadDocument? = withContext(Dispatchers.IO) {
+        val entry = dao.getById(id) ?: return@withContext null
+        val bakSidecar = File(backupsDir, "$id.bak.cadmaster")
+        val bakDxf = File(backupsDir, "$id.bak.dxf")
+        val resolvedFormat = CadSourceFormat.entries.firstOrNull {
+            it.name.equals(entry.format, ignoreCase = true) || it.label.equals(entry.format, ignoreCase = true)
+        } ?: CadSourceFormat.DXF
+
+        val restoredDoc = when {
+            bakSidecar.exists() -> runCatching {
+                FileInputStream(bakSidecar).use { CadMasterCodec.read(it, entry.name) }
+            }.getOrNull()
+            bakDxf.exists() -> runCatching {
+                FileInputStream(bakDxf).use { DxfParser.parse(it, entry.name) }
+            }.getOrNull()
+            else -> null
+        } ?: return@withContext null
+
+        val prepared = restoredDoc.copy(
+            id = entry.id,
+            name = entry.name,
+            projectGroup = entry.projectGroup,
+            sourceFormat = resolvedFormat
+        )
+        CadDocumentMemoryCache.remove(id)
+        saveDrawingInternal(prepared, clearRecovery = true)
+    }
+
+    suspend fun duplicateDrawing(id: String): CadDocument? = withContext(Dispatchers.IO) {
+        val orig = loadDrawingById(id, preferRecovery = false) ?: return@withContext null
+        val copyDoc = orig.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${orig.name}_Copy",
+            lastModifiedMs = System.currentTimeMillis(),
+            isDirty = false
+        )
+        saveDrawingInternal(copyDoc, clearRecovery = true)
+    }
+
+    suspend fun getLocalStorageStats(): LocalStorageStats = withContext(Dispatchers.IO) {
+        val drawings = drawingsDir.listFiles()?.filter { it.isFile } ?: emptyList()
+        val drawingCount = drawings.count { it.name.endsWith(".dxf") && !it.name.startsWith("autosave_") }
+        val drawingsBytes = drawings.sumOf { it.length() }
+        val backups = backupsDir.listFiles()?.filter { it.isFile } ?: emptyList()
+        val backupsBytes = backups.sumOf { it.length() }
+        val backupCount = listBackupIds().size
+        val thumbsBytes = folderBytes(thumbsDir)
+        val cacheBytes = folderBytes(context.cacheDir)
+        LocalStorageStats(
+            drawingCount = drawingCount,
+            drawingsBytes = drawingsBytes,
+            backupCount = backupCount,
+            backupsBytes = backupsBytes,
+            thumbnailsBytes = thumbsBytes,
+            cacheBytes = cacheBytes
+        )
+    }
+
+    suspend fun clearBackupsAndCache(): Long = withContext(Dispatchers.IO) {
+        var freed = 0L
+        backupsDir.listFiles()?.forEach { file ->
+            if (file.isFile) {
+                freed += file.length()
+                file.delete()
+            }
+        }
+        freed += deleteChildren(context.cacheDir)
+        freed
+    }
+
+    private fun folderBytes(dir: File): Long {
+        val children = dir.listFiles() ?: return 0L
+        var total = 0L
+        for (c in children) {
+            total += if (c.isDirectory) folderBytes(c) else c.length()
+        }
+        return total
+    }
+
+    private fun deleteChildren(dir: File): Long {
+        val children = dir.listFiles() ?: return 0L
+        var freed = 0L
+        for (c in children) {
+            freed += if (c.isDirectory) {
+                val sub = deleteChildren(c)
+                c.delete()
+                sub
+            } else {
+                val len = c.length()
+                c.delete()
+                len
+            }
+        }
+        return freed
     }
 
     suspend fun importFromUri(uri: Uri): CadImportOutcome = withContext(Dispatchers.IO) {

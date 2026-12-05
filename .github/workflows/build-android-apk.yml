@@ -31,14 +31,20 @@ jobs:
 
       - name: Install Gradle 9.3.1
         run: |
-          if ! gradle --version 2>/dev/null | grep -q "Gradle 9\.3\.1"; then
+          if [ -x /opt/gradle-9.3.1/bin/gradle ]; then
+            GRADLE_BIN="/opt/gradle-9.3.1/bin/gradle"
+          elif gradle --version 2>/dev/null | grep -q "Gradle 9\.3\.1"; then
+            GRADLE_BIN="$(command -v gradle)"
+          else
             curl -fsSL -o /tmp/gradle-9.3.1-bin.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
             sudo rm -rf /opt/gradle-9.3.1
             sudo unzip -q /tmp/gradle-9.3.1-bin.zip -d /opt
+            sudo chmod +x /opt/gradle-9.3.1/bin/gradle
             echo "/opt/gradle-9.3.1/bin" >> "$GITHUB_PATH"
-            export PATH="/opt/gradle-9.3.1/bin:$PATH"
+            GRADLE_BIN="/opt/gradle-9.3.1/bin/gradle"
           fi
-          gradle --version
+          echo "GRADLE_BIN=$GRADLE_BIN" >> "$GITHUB_ENV"
+          "$GRADLE_BIN" --version
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -100,12 +106,12 @@ jobs:
       - name: Run Pure CAD Engine Unit Tests
         run: |
           set -e
-          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          "$GRADLE_BIN" :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
 
       - name: Build Debug APK & AAB
         run: |
           set -e
-          gradle :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          "$GRADLE_BIN" :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
           AAB_PATH=$(find app/build/outputs/bundle/debug -name "*.aab" -type f | head -n 1 || true)
           test -n "$AAB_PATH"

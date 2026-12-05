@@ -26,11 +26,6 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
       - name: Ensure Gradle 9.3.1 on PATH
         shell: powershell
         run: |
@@ -60,7 +55,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Continue'
-          & gradle :desktop:test :desktop:installDist -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          & gradle :desktop:test :desktop:installDist -Dorg.gradle.jvmargs=-Xmx2048m -Dorg.gradle.configureondemand=true --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
           if ($LASTEXITCODE -ne 0) { throw "Desktop Gradle build/test failed with exit code $LASTEXITCODE" }
 
       - name: Package Portable Windows EXE Bundle (zip)

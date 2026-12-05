@@ -26,22 +26,11 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Setup Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Ensure Gradle 9.3.1 on PATH
+      - name: Verify Gradle Wrapper (9.3.1)
         run: |
-          if ! gradle --version 2>/dev/null | grep -q "Gradle 9\.3\.1"; then
-            curl -fsSL -o /tmp/gradle-9.3.1-bin.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
-            sudo rm -rf /opt/gradle-9.3.1
-            sudo unzip -q /tmp/gradle-9.3.1-bin.zip -d /opt
-            echo "/opt/gradle-9.3.1/bin" >> "$GITHUB_PATH"
-            export PATH="/opt/gradle-9.3.1/bin:$PATH"
-          fi
-          chmod +x gradlew || true
-          gradle --version
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          bash ./gradlew --version --no-daemon
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -60,10 +49,10 @@ jobs:
           fi
 
           mkdir -p "$SDK_DIR/licenses"
-          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" >> "$SDK_DIR/licenses/android-sdk-license"
-          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" >> "$SDK_DIR/licenses/android-sdk-preview-license"
-          printf "\n8403addf88ab4874007e1c1e80a0025de2550a37\n" >> "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
-          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" >> "$SDK_DIR/licenses/google-gdk-license"
+          printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf "\n8403addf88ab4874007e1c1e80a0025de2550a37\n859f317696f67ef3d7f30a50a5560e7834b43903\n" > "$SDK_DIR/licenses/android-sdk-arm-dbt-license"
+          printf "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a\n" > "$SDK_DIR/licenses/google-gdk-license"
 
           if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
             SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
@@ -75,7 +64,8 @@ jobs:
             echo "Using sdkmanager: $SDKMANAGER (SDK_DIR=$SDK_DIR)"
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
-            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || true
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --channel=0 --install "platforms;android-36.1" || true
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --channel=1 --install "platforms;android-36.1" || true
 
             EXTRA_PKGS=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | tr -d '\r' | grep -oE '(platforms;android-36\.[0-9]+|build-tools;36\.[0-9]+\.[0-9]+)' | sort -u || true)
             for PKG in $EXTRA_PKGS; do
@@ -102,12 +92,12 @@ jobs:
       - name: Run Pure CAD Engine Unit Tests
         run: |
           set -e
-          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          bash ./gradlew :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
 
       - name: Build Debug APK & AAB
         run: |
           set -e
-          gradle :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          bash ./gradlew :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
           AAB_PATH=$(find app/build/outputs/bundle/debug -name "*.aab" -type f | head -n 1 || true)
           test -n "$AAB_PATH"

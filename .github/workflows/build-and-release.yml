@@ -538,12 +538,13 @@ jobs:
               '        try {',
               '            Type shellType = Type.GetTypeFromProgID("WScript.Shell");',
               '            if (shellType == null) return;',
-              '            dynamic shell = Activator.CreateInstance(shellType);',
-              '            dynamic shortcut = shell.CreateShortcut(shortcutPath);',
-              '            shortcut.TargetPath = targetPath;',
-              '            shortcut.WorkingDirectory = workingDir;',
-              '            shortcut.Description = "Mobile CAD Desktop";',
-              '            shortcut.Save();',
+              '            object shell = Activator.CreateInstance(shellType);',
+              '            object shortcut = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { shortcutPath });',
+              '            Type scType = shortcut.GetType();',
+              '            scType.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { targetPath });',
+              '            scType.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { workingDir });',
+              '            scType.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, shortcut, new object[] { "Mobile CAD Desktop" });',
+              '            scType.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, shortcut, null);',
               '        } catch { }',
               '    }',
               '}'
@@ -558,7 +559,6 @@ jobs:
               "/reference:System.Core.dll",
               "/reference:System.IO.Compression.FileSystem.dll",
               "/reference:System.Windows.Forms.dll",
-              "/reference:Microsoft.CSharp.dll",
               "/resource:$zipPath,payload.zip",
               "/out:$setupExe"
             )

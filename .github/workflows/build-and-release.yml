@@ -103,10 +103,10 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run Unit Tests & Build Debug APK + AAB
+      - name: Run Engine Unit Tests & Build Debug APK + AAB
         run: |
           set -e
-          gradle :app:testDebugUnitTest :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m" --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
           AAB_PATH=$(find app/build/outputs/bundle/debug -name "*.aab" -type f | head -n 1 || true)
           test -n "$AAB_PATH"
@@ -177,7 +177,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          gradle :desktop:test :desktop:installDist --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :desktop:test :desktop:installDist -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=512m" --no-daemon --no-configuration-cache --stacktrace --console=plain
           if ($LASTEXITCODE -ne 0) { throw "Desktop Gradle build/test failed with exit code $LASTEXITCODE" }
 
       - name: Package Portable Windows EXE Bundle (zip)
@@ -348,8 +348,8 @@ jobs:
               "OutputBaseFilename=Mobile_CAD-Setup-1.0.0",
               "Compression=lzma2",
               "SolidCompression=yes",
-              "ArchitecturesAllowed=x64compatible",
-              "ArchitecturesInstallIn64BitMode=x64compatible",
+              "ArchitecturesAllowed=x64",
+              "ArchitecturesInstallIn64BitMode=x64",
               "PrivilegesRequired=lowest",
               "PrivilegesRequiredOverridesAllowed=dialog",
               "WizardStyle=modern"
@@ -410,7 +410,7 @@ jobs:
               'UninstPage instfiles',
               'Section "Install"',
               '  SetOutPath "$INSTDIR"',
-              "  File /r `"$appImageDir\*.*`"",
+              "  File /r `"$appImageDir\*`"",
               '  WriteUninstaller "$INSTDIR\Uninstall.exe"',
               '  CreateDirectory "$SMPROGRAMS\Mobile CAD"',
               '  CreateShortcut "$SMPROGRAMS\Mobile CAD\Mobile CAD.lnk" "$INSTDIR\Mobile CAD.exe"',

@@ -73,14 +73,14 @@ jobs:
 
           if [ -n "$SDKMANAGER" ]; then
             echo "Using sdkmanager: $SDKMANAGER (SDK_DIR=$SDK_DIR)"
-            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
-            (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || true
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" || true
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "platforms;android-36.1" || true
 
             EXTRA_PKGS=$("$SDKMANAGER" --sdk_root="$SDK_DIR" --list 2>/dev/null | tr -d '\r' | grep -oE '(platforms;android-36\.[0-9]+|build-tools;36\.[0-9]+\.[0-9]+)' | sort -u || true)
             for PKG in $EXTRA_PKGS; do
               echo "Ensuring SDK package: $PKG"
-              (yes || true) | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$PKG" || true
+              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$PKG" || true
             done
           fi
 
@@ -102,12 +102,12 @@ jobs:
       - name: Run Pure CAD Engine Unit Tests
         run: |
           set -e
-          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m" --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
 
       - name: Build Debug APK & AAB
         run: |
           set -e
-          gradle :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m" --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
           AAB_PATH=$(find app/build/outputs/bundle/debug -name "*.aab" -type f | head -n 1 || true)
           test -n "$AAB_PATH"
@@ -160,31 +160,33 @@ jobs:
       - name: Ensure Gradle 9.3.1 on PATH
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = 'Continue'
           $ProgressPreference = 'SilentlyContinue'
           $hasGradle = Get-Command gradle -ErrorAction SilentlyContinue
           $needInstall = $true
           if ($hasGradle) {
-            $ver = (& gradle --version 2>&1) -join "`n"
+            $ver = (& gradle --version 2>$null) -join "`n"
             if ($LASTEXITCODE -eq 0 -and $ver -match "Gradle 9\.3\.1") {
               $needInstall = $false
             }
           }
           if ($needInstall) {
+            $ErrorActionPreference = 'Stop'
             Invoke-WebRequest -Uri "https://services.gradle.org/distributions/gradle-9.3.1-bin.zip" -OutFile "$env:TEMP\gradle-9.3.1-bin.zip"
             if (Test-Path "C:\gradle\gradle-9.3.1") { Remove-Item -Recurse -Force "C:\gradle\gradle-9.3.1" }
             Expand-Archive -Path "$env:TEMP\gradle-9.3.1-bin.zip" -DestinationPath "C:\gradle" -Force
             "C:\gradle\gradle-9.3.1\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             $env:PATH = "C:\gradle\gradle-9.3.1\bin;$env:PATH"
+            $ErrorActionPreference = 'Continue'
           }
-          gradle --version
+          & gradle --version
           if ($LASTEXITCODE -ne 0) { throw "Gradle check failed with exit code $LASTEXITCODE" }
 
       - name: Test and Stage Windows Desktop Distribution
         shell: powershell
         run: |
-          $ErrorActionPreference = 'Stop'
-          gradle :desktop:test :desktop:installDist -Dorg.gradle.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m" --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          $ErrorActionPreference = 'Continue'
+          & gradle :desktop:test :desktop:installDist -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
           if ($LASTEXITCODE -ne 0) { throw "Desktop Gradle build/test failed with exit code $LASTEXITCODE" }
 
       - name: Package Portable Windows EXE Bundle (zip)
@@ -286,9 +288,13 @@ jobs:
             }
           }
           if (-not $jpackageSucceeded) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
             & jpackage @baseJpackageArgs
-            if ($LASTEXITCODE -ne 0) {
-              throw "jpackage failed with exit code $LASTEXITCODE"
+            $jpCode = $LASTEXITCODE
+            $ErrorActionPreference = $prevPref
+            if ($jpCode -ne 0) {
+              throw "jpackage failed with exit code $jpCode"
             }
           }
 
@@ -348,16 +354,6 @@ jobs:
               $prevPref = $ErrorActionPreference
               $ErrorActionPreference = 'Continue'
               & choco install innosetup -y --no-progress | Out-Null
-              $ErrorActionPreference = $prevPref
-              $iscc = Find-Iscc
-            }
-          }
-          if (-not $iscc -and -not $makensis) {
-            $winget = Get-Command winget -ErrorAction SilentlyContinue
-            if ($winget) {
-              $prevPref = $ErrorActionPreference
-              $ErrorActionPreference = 'Continue'
-              & winget install --id JRSoftware.InnoSetup -e --silent --accept-package-agreements --accept-source-agreements | Out-Null
               $ErrorActionPreference = $prevPref
               $iscc = Find-Iscc
             }
@@ -483,104 +479,83 @@ jobs:
               throw "Neither Inno Setup, NSIS, nor .NET csc.exe was found on runner."
             }
             $stubPath = Join-Path $buildOutDir "MobileCadSetupStub.cs"
-            $stubCode = @'
-          using System;
-          using System.Diagnostics;
-          using System.IO;
-          using System.IO.Compression;
-          using System.Reflection;
-          using System.Windows.Forms;
-
-          internal static class Program {
-              [STAThread]
-              static int Main(string[] args) {
-                  bool silent = args != null && Array.Exists(args, a => a.Equals("/S", StringComparison.OrdinalIgnoreCase) || a.Equals("--silent", StringComparison.OrdinalIgnoreCase));
-                  string installParent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
-                  string installDir = Path.Combine(installParent, "Mobile CAD");
-
-                  if (!silent) {
-                      DialogResult confirm = MessageBox.Show(
-                          "Install Mobile CAD 1.0.0 to:\n" + installDir + "\n\nThis creates Desktop and Start Menu shortcuts and launches Mobile CAD.",
-                          "Mobile CAD Setup",
-                          MessageBoxButtons.YesNo,
-                          MessageBoxIcon.Information
-                      );
-                      if (confirm != DialogResult.Yes) return 0;
-                  }
-
-                  try {
-                      string tempZip = Path.Combine(Path.GetTempPath(), "mobile_cad_payload_" + Guid.NewGuid().ToString("N") + ".zip");
-                      string tempExtract = Path.Combine(Path.GetTempPath(), "mobile_cad_extract_" + Guid.NewGuid().ToString("N"));
-                      try {
-                          using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")) {
-                              if (res == null) throw new InvalidOperationException("Embedded application payload not found.");
-                              using (FileStream fs = File.Create(tempZip)) {
-                                  res.CopyTo(fs);
-                              }
-                          }
-                          ZipFile.ExtractToDirectory(tempZip, tempExtract);
-                          string sourceRoot = Path.Combine(tempExtract, "Mobile CAD");
-                          if (!Directory.Exists(sourceRoot)) sourceRoot = tempExtract;
-
-                          if (Directory.Exists(installDir)) {
-                              Directory.Delete(installDir, true);
-                          }
-                          Directory.CreateDirectory(installDir);
-                          CopyDirectory(sourceRoot, installDir);
-                      } finally {
-                          try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
-                          try { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); } catch { }
-                      }
-
-                      string exePath = Path.Combine(installDir, "Mobile CAD.exe");
-                      CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Mobile CAD.lnk"), exePath, installDir);
-                      string startDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Mobile CAD");
-                      Directory.CreateDirectory(startDir);
-                      CreateShortcut(Path.Combine(startDir, "Mobile CAD.lnk"), exePath, installDir);
-
-                      if (!silent && File.Exists(exePath)) {
-                          Process.Start(new ProcessStartInfo(exePath) { WorkingDirectory = installDir, UseShellExecute = true });
-                      }
-                      return 0;
-                  } catch (Exception ex) {
-                      if (!silent) {
-                          MessageBox.Show("Installation failed:\n" + ex.Message, "Mobile CAD Setup Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                      }
-                      return 1;
-                  }
-              }
-
-              static void CopyDirectory(string sourceDir, string targetDir) {
-                  Directory.CreateDirectory(targetDir);
-                  foreach (string file in Directory.GetFiles(sourceDir)) {
-                      File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)), true);
-                  }
-                  foreach (string dir in Directory.GetDirectories(sourceDir)) {
-                      CopyDirectory(dir, Path.Combine(targetDir, Path.GetFileName(dir)));
-                  }
-              }
-
-              static void CreateShortcut(string shortcutPath, string targetPath, string workingDir) {
-                  try {
-                      Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                      if (shellType == null) return;
-                      dynamic shell = Activator.CreateInstance(shellType);
-                      dynamic shortcut = shell.CreateShortcut(shortcutPath);
-                      shortcut.TargetPath = targetPath;
-                      shortcut.WorkingDirectory = workingDir;
-                      shortcut.Description = "Mobile CAD Desktop";
-                      shortcut.Save();
-                  } catch {
-                  }
-              }
-          }
-          '@
-            Set-Content -Path $stubPath -Value $stubCode -Encoding UTF8
+            $stubLines = @(
+              'using System;',
+              'using System.Diagnostics;',
+              'using System.IO;',
+              'using System.IO.Compression;',
+              'using System.Reflection;',
+              'using System.Windows.Forms;',
+              '',
+              'internal static class Program {',
+              '    [STAThread]',
+              '    static int Main(string[] args) {',
+              '        bool silent = args != null && Array.Exists(args, delegate(string a) { return a.Equals("/S", StringComparison.OrdinalIgnoreCase) || a.Equals("--silent", StringComparison.OrdinalIgnoreCase); });',
+              '        string installParent = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");',
+              '        string installDir = Path.Combine(installParent, "Mobile CAD");',
+              '        if (!silent) {',
+              '            DialogResult confirm = MessageBox.Show("Install Mobile CAD 1.0.0 to:\n" + installDir + "\n\nThis creates Desktop and Start Menu shortcuts and launches Mobile CAD.", "Mobile CAD Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Information);',
+              '            if (confirm != DialogResult.Yes) return 0;',
+              '        }',
+              '        try {',
+              '            string tempZip = Path.Combine(Path.GetTempPath(), "mobile_cad_payload_" + Guid.NewGuid().ToString("N") + ".zip");',
+              '            string tempExtract = Path.Combine(Path.GetTempPath(), "mobile_cad_extract_" + Guid.NewGuid().ToString("N"));',
+              '            try {',
+              '                using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")) {',
+              '                    if (res == null) throw new InvalidOperationException("Embedded application payload not found.");',
+              '                    using (FileStream fs = File.Create(tempZip)) { res.CopyTo(fs); }',
+              '                }',
+              '                ZipFile.ExtractToDirectory(tempZip, tempExtract);',
+              '                string sourceRoot = Path.Combine(tempExtract, "Mobile CAD");',
+              '                if (!Directory.Exists(sourceRoot)) sourceRoot = tempExtract;',
+              '                if (Directory.Exists(installDir)) Directory.Delete(installDir, true);',
+              '                Directory.CreateDirectory(installDir);',
+              '                CopyDirectory(sourceRoot, installDir);',
+              '            } finally {',
+              '                try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }',
+              '                try { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); } catch { }',
+              '            }',
+              '            string exePath = Path.Combine(installDir, "Mobile CAD.exe");',
+              '            CreateShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Mobile CAD.lnk"), exePath, installDir);',
+              '            string startDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Mobile CAD");',
+              '            Directory.CreateDirectory(startDir);',
+              '            CreateShortcut(Path.Combine(startDir, "Mobile CAD.lnk"), exePath, installDir);',
+              '            if (!silent && File.Exists(exePath)) {',
+              '                Process.Start(new ProcessStartInfo(exePath) { WorkingDirectory = installDir, UseShellExecute = true });',
+              '            }',
+              '            return 0;',
+              '        } catch (Exception ex) {',
+              '            if (!silent) MessageBox.Show("Installation failed:\n" + ex.Message, "Mobile CAD Setup Error", MessageBoxButtons.OK, MessageBoxIcon.Error);',
+              '            return 1;',
+              '        }',
+              '    }',
+              '    static void CopyDirectory(string sourceDir, string targetDir) {',
+              '        Directory.CreateDirectory(targetDir);',
+              '        foreach (string file in Directory.GetFiles(sourceDir)) File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)), true);',
+              '        foreach (string dir in Directory.GetDirectories(sourceDir)) CopyDirectory(dir, Path.Combine(targetDir, Path.GetFileName(dir)));',
+              '    }',
+              '    static void CreateShortcut(string shortcutPath, string targetPath, string workingDir) {',
+              '        try {',
+              '            Type shellType = Type.GetTypeFromProgID("WScript.Shell");',
+              '            if (shellType == null) return;',
+              '            dynamic shell = Activator.CreateInstance(shellType);',
+              '            dynamic shortcut = shell.CreateShortcut(shortcutPath);',
+              '            shortcut.TargetPath = targetPath;',
+              '            shortcut.WorkingDirectory = workingDir;',
+              '            shortcut.Description = "Mobile CAD Desktop";',
+              '            shortcut.Save();',
+              '        } catch { }',
+              '    }',
+              '}'
+            )
+            $stubLines | Set-Content -Path $stubPath -Encoding UTF8
             $cscArgs = @(
               "/nologo",
               "/target:winexe",
               "/platform:x64",
               "/optimize+",
+              "/reference:System.dll",
+              "/reference:System.Core.dll",
               "/reference:System.IO.Compression.FileSystem.dll",
               "/reference:System.Windows.Forms.dll",
               "/reference:Microsoft.CSharp.dll",
@@ -595,13 +570,13 @@ jobs:
             $ErrorActionPreference = 'Continue'
             & $cscPath @cscArgs
             $cscCode = $LASTEXITCODE
-            $ErrorActionPreference = $prevPref
             if ($cscCode -ne 0 -and $cscArgs -contains "/win32icon:$icoPath") {
               Write-Warning "csc with custom icon exited $cscCode; retrying without /win32icon..."
               $noIconArgs = $cscArgs | Where-Object { $_ -notlike "/win32icon:*" }
               & $cscPath @noIconArgs
               $cscCode = $LASTEXITCODE
             }
+            $ErrorActionPreference = $prevPref
             if ($cscCode -ne 0 -or -not (Test-Path $setupExe)) {
               throw "Fallback self-extracting installer build failed with exit code $cscCode"
             }

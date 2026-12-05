@@ -2,6 +2,7 @@ name: Build & Release Mobile CAD (APK + AAB + Windows EXE)
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -102,10 +103,10 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run Engine Unit Tests & Build Debug APK + AAB
+      - name: Run Unit Tests & Build Debug APK + AAB
         run: |
           set -e
-          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :app:testDebugUnitTest :app:assembleDebug :app:bundleDebug --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
           AAB_PATH=$(find app/build/outputs/bundle/debug -name "*.aab" -type f | head -n 1 || true)
           test -n "$AAB_PATH"
@@ -132,7 +133,7 @@ jobs:
       - name: Summarize Android Build
         run: |
           {
-            echo "### Android Build Ready"
+            echo "### Android Build Ready (Download from Workflow Artifacts below)"
             echo "- \`Mobile_CAD-debug.apk\` ($(du -h release-assets/Mobile_CAD-debug.apk | awk '{print $1}'))"
             echo "- \`Mobile_CAD-debug.aab\` ($(du -h release-assets/Mobile_CAD-debug.aab | awk '{print $1}'))"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -195,6 +196,11 @@ jobs:
           if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
           New-Item -ItemType Directory -Path $stagingInput -Force | Out-Null
           Copy-Item -Path "$distDir/*" -Destination $stagingInput -Recurse -Force
+
+          $mainJarPath = Join-Path $stagingInput "cad-master-desktop.jar"
+          if (-not (Test-Path $mainJarPath)) {
+            throw "Expected main jar not found at $mainJarPath"
+          }
 
           $pngSrc = "desktop/src/main/resources/cadmaster_icon.png"
           $useIcon = $false
@@ -284,33 +290,47 @@ jobs:
           $icoPath = Join-Path $buildOutDir "mobilecad.ico"
           if (Test-Path $setupExe) { Remove-Item -Force $setupExe }
 
-          $isccCandidates = @(
-            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-            "C:\Program Files\Inno Setup 6\ISCC.exe",
-            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
-          )
-          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) {
+          function Find-Iscc {
+            $candidates = @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+            )
+            $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($found) { return $found }
             $cmd = Get-Command iscc -ErrorAction SilentlyContinue
-            if ($cmd) { $iscc = $cmd.Source }
+            if ($cmd) { return $cmd.Source }
+            return $null
           }
 
-          $makensisCandidates = @(
-            "C:\Program Files (x86)\NSIS\makensis.exe",
-            "C:\Program Files\NSIS\makensis.exe"
-          )
-          $makensis = $makensisCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $makensis) {
-            $cmdNsis = Get-Command makensis -ErrorAction SilentlyContinue
-            if ($cmdNsis) { $makensis = $cmdNsis.Source }
+          function Find-Makensis {
+            $candidates = @(
+              "C:\Program Files (x86)\NSIS\makensis.exe",
+              "C:\Program Files\NSIS\makensis.exe"
+            )
+            $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($found) { return $found }
+            $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            return $null
           }
+
+          $iscc = Find-Iscc
+          $makensis = Find-Makensis
 
           if (-not $iscc -and -not $makensis) {
             $prevPref = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             choco install innosetup -y --no-progress
             $ErrorActionPreference = $prevPref
-            $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc -and -not $makensis) {
+            $prevPref = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            choco install nsis -y --no-progress
+            $ErrorActionPreference = $prevPref
+            $makensis = Find-Makensis
           }
 
           $builtInstaller = $false
@@ -328,8 +348,8 @@ jobs:
               "OutputBaseFilename=Mobile_CAD-Setup-1.0.0",
               "Compression=lzma2",
               "SolidCompression=yes",
-              "ArchitecturesAllowed=x64",
-              "ArchitecturesInstallIn64BitMode=x64",
+              "ArchitecturesAllowed=x64compatible",
+              "ArchitecturesInstallIn64BitMode=x64compatible",
               "PrivilegesRequired=lowest",
               "PrivilegesRequiredOverridesAllowed=dialog",
               "WizardStyle=modern"
@@ -366,6 +386,13 @@ jobs:
           }
 
           if (-not $builtInstaller) {
+            if (-not $makensis -or -not (Test-Path $makensis)) {
+              $prevPref = $ErrorActionPreference
+              $ErrorActionPreference = 'Continue'
+              choco install nsis -y --no-progress
+              $ErrorActionPreference = $prevPref
+              $makensis = Find-Makensis
+            }
             if (-not $makensis -or -not (Test-Path $makensis)) {
               throw "Neither Inno Setup (ISCC.exe) nor NSIS (makensis.exe) is available to package Mobile_CAD-Setup-1.0.0.exe"
             }
@@ -422,8 +449,19 @@ jobs:
           path: desktop/build/Mobile_CAD-Setup-1.0.0.exe
           if-no-files-found: error
 
+      - name: Summarize Windows Build
+        shell: pwsh
+        run: |
+          $exeSize = [math]::Round((Get-Item "desktop/build/Mobile_CAD-Setup-1.0.0.exe").Length / 1MB, 1)
+          $zipSize = [math]::Round((Get-Item "desktop/build/Mobile_CAD-windows-x64.zip").Length / 1MB, 1)
+          @(
+            "### Windows Build Ready (Download from Workflow Artifacts below)"
+            "- ``Mobile_CAD-Setup-1.0.0.exe`` ($exeSize MB)"
+            "- ``Mobile_CAD-windows-x64.zip`` ($zipSize MB, portable ``Mobile CAD.exe``)"
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
   publish-release:
-    name: Publish Synced APK, AAB & Windows EXE Release
+    name: Bundle Artifacts & Publish Synced GitHub Release
     needs: [build-apk, build-windows-exe]
     runs-on: ubuntu-latest
     permissions:
@@ -456,7 +494,19 @@ jobs:
           name: Mobile_CAD-windows-exe
           path: release-assets
 
+      - name: Upload Combined APK + EXE Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mobile_CAD-APK-and-Windows-EXE
+          path: |
+            release-assets/Mobile_CAD-debug.apk
+            release-assets/Mobile_CAD-Setup-1.0.0.exe
+            release-assets/Mobile_CAD-windows-x64.zip
+            release-assets/Mobile_CAD-debug.aab
+          if-no-files-found: error
+
       - name: Publish Combined GitHub Release (APK + AAB + Windows EXE)
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -485,6 +535,9 @@ jobs:
             "- **Android App Bundle (.aab):** [Download \`Mobile_CAD-debug.aab\`](${BASE_DL}/Mobile_CAD-debug.aab) (${AAB_SIZE}) — SHA256: \`${AAB_SHA}\`" \
             > release_notes.md
 
+          RELEASE_STATUS="published"
+          RELEASE_LOG=$(mktemp)
+          set +e
           if gh release view latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" \
               -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
@@ -494,12 +547,13 @@ jobs:
               release-assets/Mobile_CAD-Setup-1.0.0.exe \
               release-assets/Mobile_CAD-windows-x64.zip \
               --repo "${GITHUB_REPOSITORY}" \
-              --clobber
+              --clobber >"$RELEASE_LOG" 2>&1 &&
             gh release edit latest \
               --repo "${GITHUB_REPOSITORY}" \
               --latest \
               --title "Mobile CAD Latest (Android APK/AAB + Windows EXE)" \
-              --notes-file release_notes.md
+              --notes-file release_notes.md >>"$RELEASE_LOG" 2>&1
+            RC=$?
           else
             gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" >/dev/null 2>&1 || true
             gh release create latest \
@@ -511,13 +565,37 @@ jobs:
               --target "${GITHUB_SHA}" \
               --latest \
               --title "Mobile CAD Latest (Android APK/AAB + Windows EXE)" \
-              --notes-file release_notes.md
+              --notes-file release_notes.md >"$RELEASE_LOG" 2>&1
+            RC=$?
+          fi
+          set -e
+
+          if [ "$RC" -ne 0 ]; then
+            cat "$RELEASE_LOG"
+            if grep -qiE "403|Resource not accessible by integration|permission" "$RELEASE_LOG"; then
+              RELEASE_STATUS="skipped_permissions"
+              echo "::warning::GitHub Release creation skipped due to repository token permissions (enable Settings -> Actions -> General -> Workflow permissions -> Read and write permissions). Download APK & EXE from the Actions Artifacts section below."
+            else
+              exit "$RC"
+            fi
           fi
 
           {
-            echo "## Mobile CAD Download Links (GitHub Releases)"
-            echo "- [Android APK (\`Mobile_CAD-debug.apk\`)](${BASE_DL}/Mobile_CAD-debug.apk) (${APK_SIZE})"
-            echo "- [Windows Setup (\`Mobile_CAD-Setup-1.0.0.exe\`)](${BASE_DL}/Mobile_CAD-Setup-1.0.0.exe) (${SETUP_SIZE})"
-            echo "- [Windows Portable (\`Mobile_CAD-windows-x64.zip\`)](${BASE_DL}/Mobile_CAD-windows-x64.zip) (${ZIP_SIZE})"
-            echo "- [Android App Bundle (\`Mobile_CAD-debug.aab\`)](${BASE_DL}/Mobile_CAD-debug.aab) (${AAB_SIZE})"
+            echo "## Mobile CAD Downloads (Build #${GITHUB_RUN_NUMBER})"
+            if [ "$RELEASE_STATUS" = "published" ]; then
+              echo "### Direct GitHub Release Links"
+              echo "- [Android APK (\`Mobile_CAD-debug.apk\`)](${BASE_DL}/Mobile_CAD-debug.apk) (${APK_SIZE})"
+              echo "- [Windows Setup (\`Mobile_CAD-Setup-1.0.0.exe\`)](${BASE_DL}/Mobile_CAD-Setup-1.0.0.exe) (${SETUP_SIZE})"
+              echo "- [Windows Portable (\`Mobile_CAD-windows-x64.zip\`)](${BASE_DL}/Mobile_CAD-windows-x64.zip) (${ZIP_SIZE})"
+              echo "- [Android App Bundle (\`Mobile_CAD-debug.aab\`)](${BASE_DL}/Mobile_CAD-debug.aab) (${AAB_SIZE})"
+            else
+              echo "> **Direct Release Publishing Skipped:** Enable **Settings -> Actions -> General -> Workflow permissions -> Read and write permissions** to publish Releases."
+            fi
+            echo ""
+            echo "### Workflow Artifacts (Scroll to bottom of this Actions run)"
+            echo "- \`Mobile_CAD-APK-and-Windows-EXE\` (All-in-one bundle)"
+            echo "- \`Mobile_CAD-debug-apk\` (\`Mobile_CAD-debug.apk\`)"
+            echo "- \`Mobile_CAD-windows-exe\` (\`Mobile_CAD-Setup-1.0.0.exe\`)"
+            echo "- \`Mobile_CAD-windows-x64\` (\`Mobile_CAD-windows-x64.zip\`)"
+            echo "- \`Mobile_CAD-debug-aab\` (\`Mobile_CAD-debug.aab\`)"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -26,11 +26,19 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Verify Gradle Wrapper (9.3.1)
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Gradle 9.3.1
         run: |
-          sed -i 's/\r$//' gradlew
-          chmod +x gradlew
-          bash ./gradlew --version --no-daemon
+          if ! gradle --version 2>/dev/null | grep -q "Gradle 9\.3\.1"; then
+            curl -fsSL -o /tmp/gradle-9.3.1-bin.zip https://services.gradle.org/distributions/gradle-9.3.1-bin.zip
+            sudo rm -rf /opt/gradle-9.3.1
+            sudo unzip -q /tmp/gradle-9.3.1-bin.zip -d /opt
+            echo "/opt/gradle-9.3.1/bin" >> "$GITHUB_PATH"
+            export PATH="/opt/gradle-9.3.1/bin:$PATH"
+          fi
+          gradle --version
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
@@ -92,12 +100,12 @@ jobs:
       - name: Run Pure CAD Engine Unit Tests
         run: |
           set -e
-          bash ./gradlew :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :app:testDebugUnitTest --tests com.example.CadPureEngineTest --tests com.example.ExampleUnitTest -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
 
       - name: Build Debug APK & AAB
         run: |
           set -e
-          bash ./gradlew :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
+          gradle :app:assembleDebug :app:bundleDebug -Dorg.gradle.jvmargs=-Xmx2048m --max-workers=2 --no-daemon --no-configuration-cache --stacktrace --console=plain
           test -s app/build/outputs/apk/debug/app-debug.apk
           AAB_PATH=$(find app/build/outputs/bundle/debug -name "*.aab" -type f | head -n 1 || true)
           test -n "$AAB_PATH"

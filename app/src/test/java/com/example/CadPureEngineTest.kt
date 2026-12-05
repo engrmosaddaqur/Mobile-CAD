@@ -918,6 +918,8 @@ class CadPureEngineTest {
         assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("PCMODE", null))
         assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("COMPUTER", null))
         assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_ON"), CommandProcessor.parse("CLASSIC", null))
+        assertEquals(ParsedCliInput.OpenDialog("TABLET_MODE_ON"), CommandProcessor.parse("TABLET", null))
+        assertEquals(ParsedCliInput.OpenDialog("TABLET_MODE_ON"), CommandProcessor.parse("TABMODE", null))
         assertEquals(ParsedCliInput.OpenDialog("COMPUTER_MODE_OFF"), CommandProcessor.parse("MOBILEMODE", null))
     }
 

@@ -170,4 +170,56 @@ class ExampleRobolectricTest {
             composeRule.onAllNodesWithTag("plot_preview_overlay").fetchSemanticsNodes().isEmpty()
         }
     }
+
+    @Test
+    fun `workspace switches cleanly between mobile tablet and desktop preview modes during phone session`() {
+        composeRule.waitForIdle()
+        // Home starts in Mobile mode with 3-mode screen preview selector visible
+        composeRule.onNodeWithTag("home_mode_mobile_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_mode_tablet_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_mode_desktop_chip").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_screen_size_badge").assertIsDisplayed()
+
+        // Enter workspace in default Mobile mode
+        composeRule.onNodeWithTag("new_drawing_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 8000) {
+            composeRule.onAllNodesWithTag("view_mode_tablet_btn").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tablet_rail_draw_line").assertDoesNotExist()
+
+        // Switch to Tablet Mode on Android mobile -> verify scaled Tablet rails & rotate button appear
+        composeRule.onNodeWithTag("view_mode_tablet_btn").performClick()
+        composeRule.waitUntil(timeoutMillis = 8000) {
+            composeRule.onAllNodesWithTag("tablet_rail_draw_line").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tablet_rail_draw_line").assertIsDisplayed()
+        composeRule.onNodeWithTag("tablet_rail_mod_move").assertIsDisplayed()
+        composeRule.onNodeWithTag("tablet_rail_dim_dimlinear").assertIsDisplayed()
+        composeRule.onNodeWithTag("tablet_rotate_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("workspace_screen_size_badge").assertIsDisplayed()
+
+        // Switch from Tablet Mode -> Desktop Mode -> verify screen badge & Tablet/Mobile exit pills
+        composeRule.onNodeWithTag("computer_mode_btn").performClick()
+        composeRule.waitUntil(timeoutMillis = 8000) {
+            composeRule.onAllNodesWithTag("computer_mode_workspace").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("computer_screen_size_badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("computer_to_tablet_btn").assertIsDisplayed().performClick()
+
+        // Back to Tablet Mode
+        composeRule.waitUntil(timeoutMillis = 8000) {
+            composeRule.onAllNodesWithTag("tablet_rail_draw_line").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Switch back to Mobile Mode -> Tablet side rails collapse away
+        composeRule.onNodeWithTag("view_mode_mobile_btn").performClick()
+        composeRule.waitUntil(timeoutMillis = 8000) {
+            composeRule.onAllNodesWithTag("tablet_rail_draw_line").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("cad_drawing_canvas").assertIsDisplayed()
+    }
 }

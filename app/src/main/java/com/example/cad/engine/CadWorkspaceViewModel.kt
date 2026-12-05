@@ -964,8 +964,9 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
                 "CUT_CLIP" -> cutSelection()
                 "COPY_CLIP" -> copySelection()
                 "PASTE_CLIP" -> pasteSelection()
-                "COMPUTER_MODE_ON" -> setComputerMode(true)
-                "COMPUTER_MODE_OFF" -> setComputerMode(false)
+                "COMPUTER_MODE_ON" -> setWorkspaceViewMode(com.example.data.WorkspaceViewMode.DESKTOP)
+                "TABLET_MODE_ON" -> setWorkspaceViewMode(com.example.data.WorkspaceViewMode.TABLET)
+                "COMPUTER_MODE_OFF" -> setWorkspaceViewMode(com.example.data.WorkspaceViewMode.MOBILE)
                 else -> _uiState.update { it.copy(pendingOpenDialog = parsed.kind) }
             }
             is ParsedCliInput.UndoCommand -> undo(parsed.steps)
@@ -2257,14 +2258,29 @@ class CadWorkspaceViewModel(application: Application) : AndroidViewModel(applica
     fun dismissErrorDialog() = _uiState.update { it.copy(errorDialogPair = null) }
     fun clearMeasurement() = _uiState.update { it.copy(measurement = null) }
 
-    fun setComputerMode(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.updateComputerMode(enabled) }
+    fun setWorkspaceViewMode(mode: com.example.data.WorkspaceViewMode) {
+        viewModelScope.launch { prefsRepo.updateWorkspaceViewMode(mode) }
+        val (banner, prompt) = when (mode) {
+            com.example.data.WorkspaceViewMode.MOBILE ->
+                "Mobile Mode preview active" to "Mobile touch workspace active"
+            com.example.data.WorkspaceViewMode.TABLET ->
+                "Tablet Mode preview active (Draw/Modify + Dimension side rails)" to "Tablet CAD layout active — side toolbars & inspector ready"
+            com.example.data.WorkspaceViewMode.DESKTOP ->
+                "Desktop Mode (AutoCAD Classic View) enabled" to "Desktop Mode active — Full menus, classic vertical toolbars & inspector ready"
+        }
         _uiState.update {
             it.copy(
-                statusBannerMessage = if (enabled) "Computer Mode (AutoCAD Classic View) enabled" else "Switched back to Mobile View",
-                commandPrompt = if (enabled) "Computer Mode active — Full menus, classic vertical toolbars & inspector ready" else "Mobile View active"
+                statusBannerMessage = banner,
+                commandPrompt = prompt
             )
         }
+    }
+
+    fun setComputerMode(enabled: Boolean) {
+        setWorkspaceViewMode(
+            if (enabled) com.example.data.WorkspaceViewMode.DESKTOP
+            else com.example.data.WorkspaceViewMode.MOBILE
+        )
     }
 
     fun setComputerModeScale(scale: Float) {

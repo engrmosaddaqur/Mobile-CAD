@@ -207,6 +207,7 @@ object CommandProcessor {
             "FS", "FULLSCREEN", "CLEANSCREEN" -> ParsedCliInput.OpenDialog("FULLSCREEN")
             "CUI", "CUSTOMIZE", "SHORTCUTS", "GESTURES", "GPU" -> ParsedCliInput.OpenDialog("CUSTOMIZE")
             "DESKTOP", "PC", "PCMODE", "COMPUTER", "CLASSIC" -> ParsedCliInput.OpenDialog("COMPUTER_MODE_ON")
+            "TABLET", "TABLETMODE", "TABMODE" -> ParsedCliInput.OpenDialog("TABLET_MODE_ON")
             "MOBILE", "MOBILEMODE", "PHONEMODE" -> ParsedCliInput.OpenDialog("COMPUTER_MODE_OFF")
             "ORTHO" -> ParsedCliInput.ToggleFlag("ORTHO")
             "GRID" -> ParsedCliInput.ToggleFlag("GRID")

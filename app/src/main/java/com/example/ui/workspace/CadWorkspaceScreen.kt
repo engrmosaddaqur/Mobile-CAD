@@ -3,6 +3,7 @@ package com.example.ui.workspace
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,11 +71,14 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAs
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Tablet
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
@@ -100,11 +104,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,12 +125,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -145,6 +153,7 @@ import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.DimensionType
 import com.example.cad.render.CadCanvasRenderer.renderScene
 import com.example.cad.render.PreviewGeometry
+import com.example.data.WorkspaceViewMode
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCoral
 import com.example.ui.theme.CadCyan
@@ -180,11 +189,36 @@ fun CadWorkspaceScreen(
     var classicTabletMode by remember { mutableStateOf(true) }
     var showTabletLeftRails by remember { mutableStateOf(true) }
     var showTabletDimRail by remember { mutableStateOf(true) }
+    var forceTabletLandscape by rememberSaveable { mutableStateOf(false) }
     var cliFieldFocused by remember { mutableStateOf(false) }
     var pendingExportConfig by remember { mutableStateOf<ExportConfig?>(null) }
     var lastExportConfig by remember { mutableStateOf(ExportConfig()) }
     var commandText by remember { mutableStateOf("") }
     val workspaceFocusRequester = remember { FocusRequester() }
+    val activity = remember(view) { view.context.findActivity() }
+    val isDesktopPreview = prefs.workspaceViewMode == WorkspaceViewMode.DESKTOP
+    val isTabletPreview = prefs.workspaceViewMode == WorkspaceViewMode.TABLET
+
+    LaunchedEffect(prefs.workspaceViewMode) {
+        if (prefs.workspaceViewMode != WorkspaceViewMode.TABLET && forceTabletLandscape) {
+            forceTabletLandscape = false
+        }
+    }
+
+    DisposableEffect(activity, isTabletPreview, forceTabletLandscape) {
+        if (activity != null && !isDesktopPreview) {
+            activity.requestedOrientation = if (isTabletPreview && forceTabletLandscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+        onDispose {
+            if (isTabletPreview) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.importFromUri(it) }
@@ -283,7 +317,7 @@ fun CadWorkspaceScreen(
                     .fillMaxSize()
                     .let { if (state.isFullScreen) it else it.statusBarsPadding().navigationBarsPadding() }
             ) {
-            if (!state.isFullScreen && prefs.computerModeEnabled) {
+            if (!state.isFullScreen && isDesktopPreview) {
                 ComputerModeWorkspace(
                     state = state,
                     prefs = prefs,
@@ -315,6 +349,24 @@ fun CadWorkspaceScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val baseDensity = LocalDensity.current
+                val physicalWidthDp = maxWidth.value
+                val effectiveDensity = remember(baseDensity, physicalWidthDp, isTabletPreview, state.isFullScreen) {
+                    if (!state.isFullScreen && isTabletPreview && physicalWidthDp < 680f) {
+                        val scale = (physicalWidthDp / 720f).coerceIn(0.42f, 0.98f)
+                        Density(
+                            density = (baseDensity.density * scale).coerceAtLeast(0.42f),
+                            fontScale = (baseDensity.fontScale * 0.94f).coerceAtLeast(0.82f)
+                        )
+                    } else {
+                        baseDensity
+                    }
+                }
+                CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val effectiveViewportText = "${maxWidth.value.toInt()}×${maxHeight.value.toInt()}dp"
+                Column(modifier = Modifier.fillMaxSize()) {
             if (!state.isFullScreen) {
             // 1. TOP BAR: Responsive header (single row >= 430dp, compact 2-row on narrow phones so title/format never clips)
             Surface(
@@ -334,9 +386,19 @@ fun CadWorkspaceScreen(
                             }
                             DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                                 DropdownMenuItem(
-                                    text = { Text("Computer Mode (AutoCAD Classic View)") },
+                                    text = { Text("Mobile Mode (Phone Layout)") },
+                                    leadingIcon = { Icon(Icons.Default.Smartphone, null, tint = if (prefs.workspaceViewMode == WorkspaceViewMode.MOBILE) CadCyan else MaterialTheme.colorScheme.onSurface) },
+                                    onClick = { showMoreMenu = false; viewModel.setWorkspaceViewMode(WorkspaceViewMode.MOBILE) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Tablet Mode (Side Rails Preview)") },
+                                    leadingIcon = { Icon(Icons.Default.Tablet, null, tint = if (isTabletPreview) CadCyan else MaterialTheme.colorScheme.onSurface) },
+                                    onClick = { showMoreMenu = false; viewModel.setWorkspaceViewMode(WorkspaceViewMode.TABLET) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Desktop Mode (AutoCAD Classic View)") },
                                     leadingIcon = { Icon(Icons.Default.DesktopWindows, null, tint = CadCyan) },
-                                    onClick = { showMoreMenu = false; viewModel.setComputerMode(true) }
+                                    onClick = { showMoreMenu = false; viewModel.setWorkspaceViewMode(WorkspaceViewMode.DESKTOP) }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Plot / Print Preview (Full Screen)") },
@@ -526,16 +588,14 @@ fun CadWorkspaceScreen(
                                         ?: stringResource(R.string.cd_redo)
                                 )
                             }
-                            IconButton(
-                                onClick = { viewModel.setComputerMode(true) },
-                                modifier = Modifier.testTag("computer_mode_btn")
-                            ) {
-                                Icon(
-                                    Icons.Default.DesktopWindows,
-                                    contentDescription = "Computer Mode (PC View)",
-                                    tint = CadCyan
-                                )
-                            }
+                            WorkspaceViewModePillGroup(
+                                activeMode = prefs.workspaceViewMode,
+                                viewportText = effectiveViewportText,
+                                showRotate = isTabletPreview,
+                                forceLandscape = forceTabletLandscape,
+                                onSelectMode = viewModel::setWorkspaceViewMode,
+                                onToggleRotate = { forceTabletLandscape = !forceTabletLandscape }
+                            )
                             IconButton(
                                 onClick = { viewModel.toggleFullScreen() },
                                 modifier = Modifier.testTag("fullscreen_preview_btn")
@@ -624,16 +684,14 @@ fun CadWorkspaceScreen(
                                             ?: stringResource(R.string.cd_redo)
                                     )
                                 }
-                                IconButton(
-                                    onClick = { viewModel.setComputerMode(true) },
-                                    modifier = Modifier.testTag("computer_mode_btn")
-                                ) {
-                                    Icon(
-                                        Icons.Default.DesktopWindows,
-                                        contentDescription = "Computer Mode (PC View)",
-                                        tint = CadCyan
-                                    )
-                                }
+                                WorkspaceViewModePillGroup(
+                                    activeMode = prefs.workspaceViewMode,
+                                    viewportText = effectiveViewportText,
+                                    showRotate = isTabletPreview,
+                                    forceLandscape = forceTabletLandscape,
+                                    onSelectMode = viewModel::setWorkspaceViewMode,
+                                    onToggleRotate = { forceTabletLandscape = !forceTabletLandscape }
+                                )
                                 IconButton(
                                     onClick = { viewModel.toggleFullScreen() },
                                     modifier = Modifier.testTag("fullscreen_preview_btn")
@@ -761,11 +819,12 @@ fun CadWorkspaceScreen(
                 }
             } else {
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    val isTabletWorkspace = maxWidth >= 600.dp
-                    val isPhoneLandscape = maxWidth < 600.dp && maxWidth > maxHeight
+                    val isTabletWorkspace = isTabletPreview ||
+                        (prefs.workspaceViewMode != WorkspaceViewMode.MOBILE && maxWidth >= 600.dp)
+                    val isPhoneLandscape = !isTabletWorkspace && maxWidth > maxHeight
 
                     when {
-                        isTabletWorkspace && classicTabletMode -> {
+                        isTabletWorkspace && (classicTabletMode || isTabletPreview) -> {
                             Row(modifier = Modifier.fillMaxSize()) {
                                 // Left AutoCAD Classic Side-by-Side DRAW & MODIFY Vertical Rails
                                 if (showTabletLeftRails) {
@@ -1109,7 +1168,11 @@ fun CadWorkspaceScreen(
                 }
             }
             } // end if (!state.isFullScreen) bottom chrome
-            } // end else (mobile / fullscreen mode)
+                } // end inner Column
+                } // end inner BoxWithConstraints
+                } // end CompositionLocalProvider
+            } // end outer BoxWithConstraints
+            } // end else (mobile / tablet / fullscreen mode)
         }
 
             AnimatedVisibility(visible = state.isBusy) {
@@ -2303,6 +2366,106 @@ private fun PlotPreviewOverlay(
                 ) {
                     Text("PNG", color = CadAmber)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceViewModePillGroup(
+    activeMode: WorkspaceViewMode,
+    viewportText: String,
+    showRotate: Boolean,
+    forceLandscape: Boolean,
+    onSelectMode: (WorkspaceViewMode) -> Unit,
+    onToggleRotate: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                .testTag("workspace_screen_size_badge")
+        ) {
+            Text(
+                text = viewportText,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFamily,
+                color = CadCyan,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                WorkspaceViewMode.entries.forEach { mode ->
+                    val selected = activeMode == mode
+                    val icon = when (mode) {
+                        WorkspaceViewMode.MOBILE -> Icons.Default.Smartphone
+                        WorkspaceViewMode.TABLET -> Icons.Default.Tablet
+                        WorkspaceViewMode.DESKTOP -> Icons.Default.DesktopWindows
+                    }
+                    val tag = when (mode) {
+                        WorkspaceViewMode.MOBILE -> "view_mode_mobile_btn"
+                        WorkspaceViewMode.TABLET -> "view_mode_tablet_btn"
+                        WorkspaceViewMode.DESKTOP -> "computer_mode_btn"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (selected) CadCyan.copy(alpha = 0.2f) else Color.Transparent)
+                            .border(
+                                width = if (selected) 1.dp else 0.dp,
+                                color = if (selected) CadCyan else Color.Transparent,
+                                shape = RoundedCornerShape(6.dp)
+                            )
+                            .clickable { onSelectMode(mode) }
+                            .padding(horizontal = 6.dp, vertical = 5.dp)
+                            .testTag(tag),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            icon,
+                            contentDescription = mode.label,
+                            tint = if (selected) CadCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = mode.shortLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) CadCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        if (showRotate) {
+            IconButton(
+                onClick = onToggleRotate,
+                modifier = Modifier
+                    .size(32.dp)
+                    .testTag("tablet_rotate_btn")
+            ) {
+                Icon(
+                    Icons.Default.ScreenRotation,
+                    contentDescription = if (forceLandscape) "Portrait" else "Landscape",
+                    tint = if (forceLandscape) CadEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
     }

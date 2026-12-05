@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Tablet
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
@@ -100,6 +101,7 @@ import com.example.cad.engine.MeasureTool
 import com.example.cad.engine.ModifyTool
 import com.example.cad.model.DimensionType
 import com.example.data.UserPreferences
+import com.example.data.WorkspaceViewMode
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCyan
 import com.example.ui.theme.CadEmerald
@@ -178,7 +180,7 @@ fun ComputerModeWorkspace(
         val effectiveDensity = remember(baseDensity, isPhoneNarrow, targetScale) {
             if (isPhoneNarrow && targetScale < 0.99f) {
                 Density(
-                    density = (baseDensity.density * targetScale).coerceAtLeast(1.0f),
+                    density = (baseDensity.density * targetScale).coerceAtLeast(0.45f),
                     fontScale = (baseDensity.fontScale * 0.92f).coerceAtLeast(0.8f)
                 )
             } else {
@@ -194,6 +196,8 @@ fun ComputerModeWorkspace(
                     .testTag("computer_mode_workspace")
             ) {
                 val dockInspectorSideBySide = maxWidth >= 720.dp
+                val virtualWidthDp = maxWidth.value.toInt()
+                val virtualHeightDp = maxHeight.value.toInt()
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     // 1. Classic AutoCAD 2007 Title Strip
@@ -239,11 +243,12 @@ fun ComputerModeWorkspace(
                                     .clickable { onOpenRename() }
                             )
                             Text(
-                                text = "${state.document.activeLayout.name} • ${state.document.entities.size} objs",
+                                text = "${state.document.activeLayout.name} • ${state.document.entities.size} objs • ${virtualWidthDp}×${virtualHeightDp}dp",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFamily,
                                 color = CadCyan,
-                                maxLines = 1
+                                maxLines = 1,
+                                modifier = Modifier.testTag("computer_screen_size_badge")
                             )
 
                             if (isPhoneNarrow) {
@@ -268,13 +273,24 @@ fun ComputerModeWorkspace(
                             )
 
                             ClassicTitlePill(
+                                label = "Tablet",
+                                icon = Icons.Default.Tablet,
+                                accent = Color(0xFFBFD0E2),
+                                tag = "computer_to_tablet_btn",
+                                onClick = {
+                                    forceLandscape = false
+                                    viewModel.setWorkspaceViewMode(WorkspaceViewMode.TABLET)
+                                }
+                            )
+
+                            ClassicTitlePill(
                                 label = "Mobile",
                                 icon = Icons.Default.Smartphone,
                                 accent = CadCyan,
                                 tag = "computer_mode_exit_btn",
                                 onClick = {
                                     forceLandscape = false
-                                    viewModel.setComputerMode(false)
+                                    viewModel.setWorkspaceViewMode(WorkspaceViewMode.MOBILE)
                                 }
                             )
                         }
@@ -325,9 +341,13 @@ fun ComputerModeWorkspace(
                                             activeInspector = if (activeInspector == tab) null else tab
                                         },
                                         onToggleLandscape = { forceLandscape = !forceLandscape },
+                                        onSwitchToTabletMode = {
+                                            forceLandscape = false
+                                            viewModel.setWorkspaceViewMode(WorkspaceViewMode.TABLET)
+                                        },
                                         onExitComputerMode = {
                                             forceLandscape = false
-                                            viewModel.setComputerMode(false)
+                                            viewModel.setWorkspaceViewMode(WorkspaceViewMode.MOBILE)
                                         },
                                         onNavigateBack = onNavigateBack,
                                         onNavigateHelp = onNavigateHelp,
@@ -1131,6 +1151,7 @@ private fun ClassicMenuDropdown(
     onToggleDimRail: () -> Unit,
     onToggleInspector: (ClassicInspectorTab) -> Unit,
     onToggleLandscape: () -> Unit,
+    onSwitchToTabletMode: () -> Unit,
     onExitComputerMode: () -> Unit,
     onNavigateBack: () -> Unit,
     onNavigateHelp: () -> Unit,
@@ -1189,6 +1210,7 @@ private fun ClassicMenuDropdown(
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text(if (state.snapSettings.gridVisible) "Grid: ON" else "Grid: OFF") }, leadingIcon = { Icon(Icons.Default.GridOn, null) }, onClick = { onDismiss(); viewModel.toggleGrid() })
                 DropdownMenuItem(text = { Text("Full-Screen Canvas") }, leadingIcon = { Icon(Icons.Default.Fullscreen, null) }, onClick = { onDismiss(); viewModel.setFullScreen(true) })
+                DropdownMenuItem(text = { Text("Switch to Tablet Mode") }, leadingIcon = { Icon(Icons.Default.Tablet, null) }, onClick = { onDismiss(); onSwitchToTabletMode() })
                 DropdownMenuItem(text = { Text("Switch to Mobile View") }, leadingIcon = { Icon(Icons.Default.Smartphone, null) }, onClick = { onDismiss(); onExitComputerMode() })
             }
             "Insert" -> {
@@ -1260,6 +1282,7 @@ private fun ClassicMenuDropdown(
                 DropdownMenuItem(text = { Text("Properties Inspector") }, onClick = { onDismiss(); onToggleInspector(ClassicInspectorTab.PROPERTIES) })
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text(if (forceLandscape) "Portrait Orientation" else "Landscape Orientation") }, leadingIcon = { Icon(Icons.Default.ScreenRotation, null) }, onClick = { onDismiss(); onToggleLandscape() })
+                DropdownMenuItem(text = { Text("Switch to Tablet Mode") }, leadingIcon = { Icon(Icons.Default.Tablet, null) }, onClick = { onDismiss(); onSwitchToTabletMode() })
                 DropdownMenuItem(text = { Text("Return to Mobile View") }, leadingIcon = { Icon(Icons.Default.Smartphone, null) }, onClick = { onDismiss(); onExitComputerMode() })
             }
             "Help" -> {

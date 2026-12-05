@@ -84,6 +84,8 @@ class MainActivity : ComponentActivity() {
                             statusMessage = statusMessage,
                             isBusy = isHomeBusy,
                             defaultUnits = prefs.defaultUnits,
+                            workspaceViewMode = prefs.workspaceViewMode,
+                            onSelectWorkspaceViewMode = homeViewModel::setWorkspaceViewMode,
                             computerModeEnabled = prefs.computerModeEnabled,
                             onToggleComputerMode = homeViewModel::setComputerMode,
                             onNewDrawing = {

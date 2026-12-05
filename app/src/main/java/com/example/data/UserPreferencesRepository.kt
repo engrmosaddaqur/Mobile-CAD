@@ -20,6 +20,12 @@ import kotlinx.coroutines.flow.map
 
 private val Context.cadPrefsDataStore by preferencesDataStore(name = "mobile_cad_prefs")
 
+enum class WorkspaceViewMode(val label: String, val shortLabel: String) {
+    MOBILE("Mobile Mode", "Mobile"),
+    TABLET("Tablet Mode", "Tablet"),
+    DESKTOP("Desktop Mode", "Desktop")
+}
+
 data class UserPreferences(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val canvasTheme: CanvasBackgroundTheme = CanvasBackgroundTheme.CAD_BLACK,
@@ -35,10 +41,13 @@ data class UserPreferences(
     val snapAperturePx: Float = 24f,
     val polarIncrementDeg: Double = 45.0,
     val showCrosshairCoords: Boolean = true,
-    val computerModeEnabled: Boolean = false,
+    val workspaceViewMode: WorkspaceViewMode = WorkspaceViewMode.MOBILE,
     val computerModeScale: Float = 0.62f,
     val customization: WorkspaceCustomizationConfig = WorkspaceCustomizationConfig()
-)
+) {
+    val computerModeEnabled: Boolean
+        get() = workspaceViewMode == WorkspaceViewMode.DESKTOP
+}
 
 class UserPreferencesRepository(private val context: Context) {
 
@@ -57,12 +66,16 @@ class UserPreferencesRepository(private val context: Context) {
         val SNAP_APERTURE_PX = floatPreferencesKey("snap_aperture_px")
         val POLAR_INC = doublePreferencesKey("polar_increment_deg")
         val SHOW_COORDS = booleanPreferencesKey("show_crosshair_coords")
+        val WORKSPACE_VIEW_MODE = stringPreferencesKey("workspace_view_mode")
         val COMPUTER_MODE = booleanPreferencesKey("computer_mode_enabled")
         val COMPUTER_MODE_SCALE = floatPreferencesKey("computer_mode_scale")
         val CUSTOMIZATION = stringPreferencesKey("workspace_customization_v1")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.cadPrefsDataStore.data.map { prefs ->
+        val migratedViewMode = prefs[Keys.WORKSPACE_VIEW_MODE]?.let {
+            runCatching { WorkspaceViewMode.valueOf(it) }.getOrNull()
+        } ?: if (prefs[Keys.COMPUTER_MODE] == true) WorkspaceViewMode.DESKTOP else WorkspaceViewMode.MOBILE
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() } ?: AppThemeMode.DARK,
             canvasTheme = prefs[Keys.CANVAS_THEME]?.let { runCatching { CanvasBackgroundTheme.valueOf(it) }.getOrNull() } ?: CanvasBackgroundTheme.CAD_BLACK,
@@ -78,7 +91,7 @@ class UserPreferencesRepository(private val context: Context) {
             snapAperturePx = prefs[Keys.SNAP_APERTURE_PX] ?: 24f,
             polarIncrementDeg = prefs[Keys.POLAR_INC] ?: 45.0,
             showCrosshairCoords = prefs[Keys.SHOW_COORDS] ?: true,
-            computerModeEnabled = prefs[Keys.COMPUTER_MODE] ?: false,
+            workspaceViewMode = migratedViewMode,
             computerModeScale = (prefs[Keys.COMPUTER_MODE_SCALE] ?: 0.62f).coerceIn(0.50f, 1.0f),
             customization = WorkspaceCustomizationConfig.decode(prefs[Keys.CUSTOMIZATION])
         )
@@ -139,8 +152,15 @@ class UserPreferencesRepository(private val context: Context) {
         context.cadPrefsDataStore.edit { it[Keys.CUSTOMIZATION] = config.encode() }
     }
 
+    suspend fun updateWorkspaceViewMode(mode: WorkspaceViewMode) {
+        context.cadPrefsDataStore.edit {
+            it[Keys.WORKSPACE_VIEW_MODE] = mode.name
+            it[Keys.COMPUTER_MODE] = mode == WorkspaceViewMode.DESKTOP
+        }
+    }
+
     suspend fun updateComputerMode(enabled: Boolean) {
-        context.cadPrefsDataStore.edit { it[Keys.COMPUTER_MODE] = enabled }
+        updateWorkspaceViewMode(if (enabled) WorkspaceViewMode.DESKTOP else WorkspaceViewMode.MOBILE)
     }
 
     suspend fun updateComputerModeScale(scale: Float) {

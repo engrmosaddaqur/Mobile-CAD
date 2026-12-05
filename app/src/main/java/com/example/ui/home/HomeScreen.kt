@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +43,8 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Tablet
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,6 +67,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,17 +81,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.cad.io.CadTemplatePreset
 import com.example.cad.model.CadSourceFormat
 import com.example.cad.model.CadUnits
 import com.example.data.RecentDrawingEntity
+import com.example.data.WorkspaceViewMode
 import com.example.ui.theme.CadAmber
 import com.example.ui.theme.CadCyan
 import com.example.ui.theme.CadEmerald
@@ -115,6 +123,10 @@ fun HomeScreen(
     defaultUnits: CadUnits,
     computerModeEnabled: Boolean = false,
     onToggleComputerMode: (Boolean) -> Unit = {},
+    workspaceViewMode: WorkspaceViewMode = if (computerModeEnabled) WorkspaceViewMode.DESKTOP else WorkspaceViewMode.MOBILE,
+    onSelectWorkspaceViewMode: (WorkspaceViewMode) -> Unit = { mode ->
+        onToggleComputerMode(mode == WorkspaceViewMode.DESKTOP)
+    },
     onNewDrawing: () -> Unit,
     onNewDwgDrawing: () -> Unit = onNewDrawing,
     onOpenDrawingPicker: () -> Unit,
@@ -170,20 +182,49 @@ fun HomeScreen(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 960.dp)
-                    .align(Alignment.TopCenter)
-                    .testTag("home_scroll_list"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
+            val baseDensity = LocalDensity.current
+            val physicalWidthDp = maxWidth.value
+            val effectiveDensity = remember(baseDensity, physicalWidthDp, workspaceViewMode) {
+                when (workspaceViewMode) {
+                    WorkspaceViewMode.MOBILE -> baseDensity
+                    WorkspaceViewMode.TABLET -> if (physicalWidthDp < 680f) {
+                        val scale = (physicalWidthDp / 720f).coerceIn(0.42f, 0.98f)
+                        Density(
+                            density = (baseDensity.density * scale).coerceAtLeast(0.42f),
+                            fontScale = (baseDensity.fontScale * 0.94f).coerceAtLeast(0.82f)
+                        )
+                    } else {
+                        baseDensity
+                    }
+                    WorkspaceViewMode.DESKTOP -> if (physicalWidthDp < 860f) {
+                        val scale = (physicalWidthDp / 920f).coerceIn(0.35f, 0.95f)
+                        Density(
+                            density = (baseDensity.density * scale).coerceAtLeast(0.35f),
+                            fontScale = (baseDensity.fontScale * 0.90f).coerceAtLeast(0.80f)
+                        )
+                    } else {
+                        baseDensity
+                    }
+                }
+            }
+
+            CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val previewSizeLabel = "${maxWidth.value.toInt()}×${maxHeight.value.toInt()}dp"
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 960.dp)
+                            .align(Alignment.TopCenter)
+                            .testTag("home_scroll_list"),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
             // 1. Header with App Logo, Name, Tagline
             item {
                 Row(
@@ -287,22 +328,22 @@ fun HomeScreen(
 
             // 2. Hero Engineering Blueprint Card
             item {
-                    Box(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(188.dp)
+                        .heightIn(min = 204.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_cad_hero),
                         contentDescription = stringResource(R.string.cd_hero_blueprint),
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.matchParentSize(),
                         contentScale = ContentScale.Crop
                     )
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .matchParentSize()
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
@@ -315,57 +356,84 @@ fun HomeScreen(
                     )
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
                             .padding(18.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = CadCyan.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.weight(1f, fill = false)
                             ) {
-                                Surface(
-                                    color = CadCyan.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.weight(1f, fill = false)
-                                ) {
-                                    Text(
-                                        "Mobile CAD • .CADMASTER / DXF / DWG",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = CadCyan,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                Text(
+                                    "Mobile CAD • .CADMASTER / DXF / DWG",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CadCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                color = Color(0xCC111926),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier
+                                    .border(1.dp, CadCyan.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                    .testTag("home_screen_size_badge")
+                            ) {
+                                Text(
+                                    "$previewSizeLabel • ${workspaceViewMode.shortLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    color = CadCyan,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            WorkspaceViewMode.entries.forEach { mode ->
+                                val icon = when (mode) {
+                                    WorkspaceViewMode.MOBILE -> Icons.Default.Smartphone
+                                    WorkspaceViewMode.TABLET -> Icons.Default.Tablet
+                                    WorkspaceViewMode.DESKTOP -> Icons.Default.DesktopWindows
                                 }
-                                Spacer(Modifier.width(8.dp))
                                 FilterChip(
-                                    selected = computerModeEnabled,
-                                    onClick = { onToggleComputerMode(!computerModeEnabled) },
+                                    selected = workspaceViewMode == mode,
+                                    onClick = { onSelectWorkspaceViewMode(mode) },
                                     leadingIcon = {
                                         Icon(
-                                            Icons.Default.DesktopWindows,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
+                                            icon,
+                                            contentDescription = mode.label,
+                                            modifier = Modifier.size(15.dp)
                                         )
                                     },
                                     label = {
                                         Text(
-                                            if (computerModeEnabled) "PC Mode: ON" else "PC Mode",
+                                            mode.shortLabel,
                                             style = MaterialTheme.typography.labelSmall
                                         )
                                     },
-                                    modifier = Modifier.testTag("home_computer_mode_chip")
+                                    modifier = Modifier.testTag("home_mode_${mode.name.lowercase()}_chip")
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "Draft, Dimension & Export Anywhere",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = Color.White
-                            )
                         }
+
+                        Text(
+                            "Draft, Dimension & Export Anywhere",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White
+                        )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -572,7 +640,9 @@ fun HomeScreen(
                     )
                 }
             }
-        }
+                    }
+                }
+            }
 
             if (isBusy) {
                 Box(

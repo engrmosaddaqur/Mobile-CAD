@@ -27,8 +27,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Tablet
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -68,6 +71,7 @@ import com.example.cad.model.CanvasBackgroundTheme
 import com.example.cad.model.WorkspaceCustomizationConfig
 import com.example.data.CadDatabase
 import com.example.data.CadFileRepository
+import com.example.data.WorkspaceViewMode
 import com.example.data.LocalStorageStats
 import com.example.data.UserPreferences
 import com.example.data.UserPreferencesRepository
@@ -158,15 +162,35 @@ fun SettingsScreen(
             }
 
             item {
-                SettingSectionCard("Workspace View Mode") {
-                    SettingsSwitchRow(
-                        title = "Computer Mode (AutoCAD Classic View)",
-                        subtitle = "Show PC desktop layout with classic menu bar, side toolbars, and inspector panels inside mobile preview.",
-                        checked = preferences.computerModeEnabled,
-                        switchTag = "settings_computer_mode_switch",
-                        onCheckedChange = { scope.launch { prefsRepo.updateComputerMode(it) } }
+                SettingSectionCard("Workspace Screen Preview Mode") {
+                    Text(
+                        text = when (preferences.workspaceViewMode) {
+                            WorkspaceViewMode.MOBILE -> "Mobile Mode: Native touch layout sized for handheld phones."
+                            WorkspaceViewMode.TABLET -> "Tablet Mode: Density-scaled ~720dp workspace with classic side Draw, Modify & Dimension rails."
+                            WorkspaceViewMode.DESKTOP -> "Desktop Mode: AutoCAD Classic PC workspace with top menu bar, toolbars, and dockable inspectors."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (preferences.computerModeEnabled) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WorkspaceViewMode.entries.forEach { mode ->
+                            val icon = when (mode) {
+                                WorkspaceViewMode.MOBILE -> Icons.Default.Smartphone
+                                WorkspaceViewMode.TABLET -> Icons.Default.Tablet
+                                WorkspaceViewMode.DESKTOP -> Icons.Default.DesktopWindows
+                            }
+                            FilterChip(
+                                selected = preferences.workspaceViewMode == mode,
+                                onClick = { scope.launch { prefsRepo.updateWorkspaceViewMode(mode) } },
+                                leadingIcon = {
+                                    Icon(icon, contentDescription = mode.label, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text(mode.label) },
+                                modifier = Modifier.testTag("settings_view_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    if (preferences.workspaceViewMode == WorkspaceViewMode.DESKTOP) {
                         Text(
                             "Desktop Preview Scale",
                             style = MaterialTheme.typography.labelLarge

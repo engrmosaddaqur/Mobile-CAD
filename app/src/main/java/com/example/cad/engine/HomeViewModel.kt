@@ -14,6 +14,7 @@ import com.example.data.CadImportOutcome
 import com.example.data.RecentDrawingEntity
 import com.example.data.UserPreferences
 import com.example.data.UserPreferencesRepository
+import com.example.data.WorkspaceViewMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -169,6 +170,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun setWorkspaceViewMode(mode: WorkspaceViewMode) {
+        viewModelScope.launch { prefsRepo.updateWorkspaceViewMode(mode) }
     }
 
     fun setComputerMode(enabled: Boolean) {
